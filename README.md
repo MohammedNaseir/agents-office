@@ -60,6 +60,7 @@ irm https://raw.githubusercontent.com/MohammedNaseir/agents-office/stable/instal
 - [إضافة مشروع](docs/howto-add-project.md)
 - [قسم التسويق والتصميم](docs/howto-marketing-team.md)
 - [تشغيل الوكلاء على Claude أو ChatGPT أو Gemini](docs/howto-engines.md)
+- [المكتب على سيرفر مستأجر (VPS)](docs/howto-server.md)
 - [الإصدارات: التحديث والتنقل بينها](docs/howto-versions.md) · [سجل الإصدارات](CHANGELOG.md)
 - [نطاق وHTTPS](docs/howto-domain-https.md)
 - [حل المشاكل](docs/troubleshooting.md)

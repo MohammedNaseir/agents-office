@@ -170,9 +170,10 @@ main() {
   command -v claude >/dev/null 2>&1 || {
     say " - $(msg 'Claude Code غير مثبّت. انظر صفحة التثبيت الرسمية لـ Claude Code. الأمر الشائع (تحقق من الصفحة الرسمية إن لم يعمل):' 'Claude Code is not installed. See the official Claude Code install page. The usual command (check the official page if it does not work):')  curl -fsSL https://claude.ai/install.sh | bash"
     say "   $(msg 'ثم شغّل  claude  مرة واحدة وسجّل الدخول.' 'Then run  claude  once and sign in.')"; }
-  command -v gh >/dev/null 2>&1 || {
+  if grep -Eq '"id": *"(github|project-)' "$dir/config/office.json" 2>/dev/null; then command -v gh >/dev/null 2>&1 || {
     say " - $(msg 'GitHub CLI (gh) غير مثبّت. انظر صفحة التثبيت الرسمية لـ GitHub CLI (على macOS: brew install gh؛ على Ubuntu/Debian: تعليمات المستودع الرسمي في صفحتهم، تحقق منها إن لم يعمل أمر apt install gh).' 'GitHub CLI (gh) is not installed. See the official GitHub CLI install page (on macOS: brew install gh; on Ubuntu/Debian: the instructions of their official repository, check them if apt install gh does not work).')"
     say "   $(msg 'ثم  gh auth login  (هذا يقرأ مستودعاتك الخاصة أيضاً).' 'Then  gh auth login  (this reads your private repositories too).')"; }
+  fi
   say " - $(msg 'للفحص في أي وقت:' 'To check at any time:')  office doctor"
   say " - $(msg 'على سيرفر بلا نطاق: افتح نفقاً من جهازك  ssh -L 4800:127.0.0.1:4800 المستخدم@السيرفر  ثم افتح http://127.0.0.1:4800' 'On a server without a domain: open a tunnel from your machine  ssh -L 4800:127.0.0.1:4800 user@server  then open http://127.0.0.1:4800')"
   say " - $(msg 'بنطاق وHTTPS:  office domain <نطاقك>     ولتشغيل المكتب مع الجهاز:  office autostart on' 'With a domain and HTTPS:  office domain <your-domain>     and to start the office with the machine:  office autostart on')"
