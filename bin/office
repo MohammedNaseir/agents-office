@@ -1,0 +1,564 @@
+#!/usr/bin/env node
+'use strict';
+// The `office` command (SPEC §5). No dependencies; every message is short Arabic; non-zero exit on failure.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const net = require('net');
+const { spawn, spawnSync, execFileSync } = require('child_process');
+const lib = require('./lib');
+const setup = require('./setup');
+const assets = require('./assets');
+
+const { P } = lib;
+const ROOT = P.root;
+const RUN = path.join(P.state, 'run');
+const UNIT = 'office-kit';
+const LABEL = 'com.office-kit';
+const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+const HOME = process.env.HOME || os.homedir();
+
+// ---------- small helpers ----------
+const say = (m) => console.log(m);
+const fail = (m) => { console.error(m); process.exit(1); };
+const parse = (argv) => {
+  const flags = {}; const pos = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--answers' || a === '-n') flags[a.replace(/^-+/, '')] = argv[++i];
+    else if (a.startsWith('--')) flags[a.slice(2)] = true;
+    else pos.push(a);
+  }
+  return { flags, pos };
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A zombie (exited, not yet reaped by its parent) counts as dead.
+const alive = (pid) => {
+  if (!pid) return false;
+  try { process.kill(pid, 0); } catch (e) { return e.code === 'EPERM'; }
+  try { if (/^\d+ \(.*\) Z/.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8'))) return false; } catch { /* no /proc: macOS */ }
+  return true;
+};
+const pidOf = (name) => { try { return parseInt(fs.readFileSync(path.join(RUN, `${name}.pid`), 'utf8'), 10) || 0; } catch { return 0; } };
+const hasConfig = () => fs.existsSync(P.config);
+const config = () => { try { return lib.loadConfig(); } catch (e) { return fail(`ملف الإعداد غير صالح (${P.config}): ${e.message}`); } };
+const dotenv = () => lib.loadEnv();
+const settingOf = (key, fallback) => process.env[key] || dotenv()[key] || fallback;
+const portOf = () => Number(settingOf('OFFICE_PORT', 0)) || (hasConfig() ? (config().port || 4800) : 4800);
+// `start --lan` is remembered until the next stop, so that status tells the right address.
+const lanMark = () => path.join(RUN, 'lan');
+const bindOf = () => (fs.existsSync(lanMark()) ? '0.0.0.0' : settingOf('OFFICE_BIND', '127.0.0.1'));
+const lanAddresses = () => Object.values(require('os').networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
+const bin = (name, env) => process.env[env] || name;
+const onPath = (cmd) => { const r = spawnSync(cmd, ['--version'], { stdio: 'ignore' }); return !r.error; };
+const sh = (cmd, opts = {}) => spawnSync('sh', ['-c', cmd], { stdio: 'inherit', ...opts });
+
+function pageUp(port = portOf(), timeout = 1500) {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/login.html', timeout }, (res) => { res.resume(); resolve(res.statusCode === 200); });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+  });
+}
+function portFree(port) {
+  return new Promise((resolve) => {
+    const s = net.createServer();
+    s.once('error', () => resolve(false));
+    s.listen(port, '127.0.0.1', () => s.close(() => resolve(true)));
+  });
+}
+
+// A command that needs root: with sudo when we are not root, after saying why. --dry-run only prints.
+const haveSudo = () => !spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore' }).error && onPath('sudo');
+function privileged(cmd, { dry, why }) {
+  const full = isRoot ? cmd : `sudo ${cmd}`;
+  if (dry) { say(`$ ${full}`); return true; }
+  if (!isRoot) {
+    if (!onPath('sudo')) { console.error(`لا يوجد sudo ولست root. شغّل هذا الأمر كـ root:\n  ${cmd}`); return false; }
+    say(`سأستخدم sudo من أجل: ${why}`);
+  }
+  return sh(full).status === 0;
+}
+function privilegedWrite(file, content, { dry, why }) {
+  if (dry) { say(`# الملف ${file}:\n${content}`); return true; }
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, content); return true; } catch { /* needs root */ }
+  if (!onPath('sudo')) { console.error(`لا أستطيع الكتابة في ${file} ولا يوجد sudo.`); return false; }
+  say(`سأستخدم sudo من أجل: ${why}`);
+  const r = spawnSync('sudo', ['sh', '-c', `mkdir -p "$(dirname "$1")" && tee "$1" >/dev/null`, 'sh', file], { input: content });
+  return r.status === 0;
+}
+
+// ---------- autostart state ----------
+const autostartKind = () => { try { return fs.readFileSync(path.join(RUN, 'autostart'), 'utf8').trim(); } catch { return ''; } };
+const plistPath = () => path.join(HOME, 'Library', 'LaunchAgents', `${LABEL}.plist`);
+const userUnitPath = () => path.join(HOME, '.config', 'systemd', 'user', `${UNIT}.service`);
+const systemUnitPath = () => `/etc/systemd/system/${UNIT}.service`;
+const uid = () => (process.getuid ? process.getuid() : 0);
+
+function viaUnit(action) {
+  const kind = autostartKind();
+  let cmd;
+  if (kind === 'system') cmd = `systemctl ${action} ${UNIT}`;
+  else if (kind === 'user') cmd = `systemctl --user ${action} ${UNIT}`;
+  else if (kind === 'launchd') {
+    cmd = action === 'start' ? `launchctl bootstrap gui/${uid()} "${plistPath()}" 2>/dev/null; launchctl kickstart -k gui/${uid()}/${LABEL}` : `launchctl bootout gui/${uid()}/${LABEL}`;
+  } else return null;
+  return kind === 'system' ? privileged(cmd, { why: `${action} خدمة ${UNIT}` }) : sh(cmd).status === 0;
+}
+
+// ---------- serve: the supervisor ----------
+function serve() {
+  if (!hasConfig() || !fs.existsSync(P.auth)) fail('المكتب غير معدّ: شغّل office setup أولاً.');
+  const other = pidOf('serve');
+  if (other && other !== process.pid && alive(other)) fail(`المكتب يعمل أصلاً (pid ${other}).`);
+  fs.mkdirSync(RUN, { recursive: true });
+  fs.mkdirSync(P.logs, { recursive: true });
+  fs.writeFileSync(path.join(RUN, 'serve.pid'), String(process.pid));
+  // OFFICE_* settings of .env reach the children unless the environment already sets them.
+  const env = { ...process.env };
+  for (const [k, v] of Object.entries(dotenv())) if (k.startsWith('OFFICE_') && env[k] === undefined) env[k] = v;
+  const parts = {
+    web: { file: path.join(ROOT, 'web', 'server.js'), log: 'web.log', stdout: true },
+    scheduler: { file: path.join(__dirname, 'scheduler.js'), log: 'scheduler.log', stdout: false },
+  };
+  let stopping = false;
+  const logLine = (m) => fs.appendFileSync(path.join(P.logs, 'serve.log'), `${new Date().toISOString()} ${m}\n`);
+  for (const [name, part] of Object.entries(parts)) {
+    let delay = 1000;
+    const launch = () => {
+      const fd = fs.openSync(path.join(P.logs, part.log), 'a');
+      const started = Date.now();
+      const child = spawn(process.execPath, [part.file], { cwd: ROOT, env, stdio: ['ignore', part.stdout ? fd : 'ignore', fd] });
+      fs.closeSync(fd);
+      part.child = child;
+      if (name === 'web') fs.writeFileSync(path.join(RUN, 'web.pid'), String(child.pid));
+      logLine(`${name} started pid ${child.pid}`);
+      child.on('exit', (code, sig) => {
+        part.child = null;
+        logLine(`${name} exited (${sig || code})`);
+        if (stopping) return;
+        delay = Date.now() - started > 60_000 ? 1000 : Math.min(delay * 2, 30_000); // backoff, reset after a stable minute
+        setTimeout(launch, delay);
+      });
+    };
+    launch();
+  }
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    for (const p of Object.values(parts)) p.child?.kill('SIGTERM');
+    const until = Date.now() + 70_000;
+    while (Object.values(parts).some((p) => p.child) && Date.now() < until) await sleep(200);
+    for (const p of Object.values(parts)) p.child?.kill('SIGKILL');
+    for (const n of ['serve', 'web', 'scheduler']) { try { fs.unlinkSync(path.join(RUN, `${n}.pid`)); } catch { /* gone */ } }
+    process.exit(0);
+  };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+}
+
+// ---------- start / stop / status ----------
+const running = () => alive(pidOf('serve'));
+
+async function waitPage(ms) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) { if (await pageUp()) return true; await sleep(400); }
+  return false;
+}
+const address = () => `http://127.0.0.1:${portOf()}`;
+
+async function start(flags) {
+  if (!hasConfig() || !fs.existsSync(P.auth)) fail('المكتب غير معدّ: شغّل office setup أولاً.');
+  if (!assets.present()) await assets.ensureModel(); // tried again quietly; doctor says why if it fails
+  if (flags.lan) {
+    process.env.OFFICE_BIND = '0.0.0.0';
+    fs.mkdirSync(RUN, { recursive: true }); fs.writeFileSync(lanMark(), '');
+    say('تنبيه: المكتب سيكون متاحاً لكل من على شبكتك المحلية، والاتصال غير مشفّر (http). استخدمه في البيت فقط، وعلى الإنترنت استخدم office domain.');
+    if (autostartKind()) say('ملاحظة: مع التشغيل التلقائي ضع OFFICE_BIND=0.0.0.0 في ملف .env ليبقى بعد إعادة التشغيل.');
+  }
+  if (await pageUp()) { say(`المكتب يعمل: ${address()}`); return; }
+  if (running()) say('المكتب قيد البدء...');
+  else if (autostartKind()) {
+    say('أبدأ المكتب عبر خدمة التشغيل التلقائي...');
+    if (!viaUnit('start')) fail('تعذّر تشغيل الخدمة. جرّب office autostart off ثم office start.');
+  } else {
+    fs.mkdirSync(RUN, { recursive: true }); fs.mkdirSync(P.logs, { recursive: true });
+    const fd = fs.openSync(path.join(P.logs, 'serve.log'), 'a');
+    const child = spawn(process.execPath, [__filename, 'serve'], { cwd: ROOT, detached: true, stdio: ['ignore', fd, fd], env: process.env });
+    child.unref();
+  }
+  if (!(await waitPage(25_000))) fail(`لم تُجب الصفحة خلال 25 ثانية. انظر logs/serve.log و logs/web.log (office logs web).`);
+  say(`المكتب شغّال: ${address()}`);
+}
+
+async function stopAll() {
+  let did = false;
+  if (autostartKind()) { if (viaUnit('stop')) did = true; }
+  const pids = ['serve', 'scheduler', 'web'].map(pidOf).filter(alive);
+  for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); did = true; } catch { /* gone */ } }
+  const until = Date.now() + 75_000;
+  while (pids.some(alive) && Date.now() < until) await sleep(300);
+  for (const pid of pids.filter(alive)) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+  for (const n of ['serve', 'web', 'scheduler']) { if (!alive(pidOf(n))) { try { fs.unlinkSync(path.join(RUN, `${n}.pid`)); } catch { /* none */ } } }
+  try { fs.unlinkSync(lanMark()); } catch { /* was not on the LAN */ }
+  return did;
+}
+
+// Stop and start again, staying on the LAN if it was (only `office stop` ends that).
+async function bounce(flags = {}) {
+  const lan = flags.lan || fs.existsSync(lanMark());
+  await stopAll();
+  await start({ ...flags, lan });
+}
+
+async function status() {
+  const up = await pageUp();
+  const sched = alive(pidOf('scheduler'));
+  say(`الصفحة: ${up ? 'تعمل' : 'متوقفة'}`);
+  say(`المجدول: ${sched ? 'يعمل' : 'متوقف'}`);
+  say(`التشغيل التلقائي: ${autostartKind() ? `مفعّل (${autostartKind()})` : 'غير مفعّل'}`);
+  if (hasConfig()) {
+    const c = config();
+    say(`الموظفون: ${c.agents.map((a) => a.id).join('، ')}`);
+  }
+  if (up) say(`العنوان: ${address()}`);
+  if (up && bindOf() === '0.0.0.0') say(`من أجهزة شبكتك المحلية (غير مشفّر): ${lanAddresses().map((ip) => `http://${ip}:${portOf()}`).join('  ') || 'عنوان هذا الجهاز على الشبكة والمنفذ نفسه'}`);
+  process.exitCode = up && sched ? 0 : 1;
+}
+
+// ---------- doctor ----------
+async function doctor() {
+  let bad = 0;
+  const ok = (m) => say(`✓ ${m}`);
+  const no = (m, hint) => { bad++; say(`✗ ${m}${hint ? `\n    ${hint}` : ''}`); };
+  const warn = (m, hint) => say(`! ${m}${hint ? `\n    ${hint}` : ''}`);
+  const major = Number(process.versions.node.split('.')[0]);
+  major >= 20 ? ok(`Node ${process.versions.node}`) : no(`Node ${process.versions.node} قديم`, 'المطلوب Node 20 أو أحدث.');
+  const claude = bin('claude', 'OFFICE_CLAUDE_BIN');
+  if (!onPath(claude)) no('Claude Code غير موجود في PATH', 'ثبّته من صفحة التثبيت الرسمية لـ Claude Code ثم شغّل claude مرة وسجّل الدخول.');
+  else {
+    ok('Claude Code موجود');
+    const a = spawnSync(claude, ['auth', 'status'], { stdio: 'ignore', timeout: 20_000 });
+    a.status === 0 ? ok('Claude Code مسجّل الدخول') : warn('لم أتأكد من تسجيل الدخول في Claude Code', 'شغّل claude مرة واحدة وسجّل الدخول إن لم تفعل.');
+  }
+  const gh = bin('gh', 'OFFICE_GH_BIN');
+  if (!onPath(gh)) no('GitHub CLI (gh) غير موجود', 'ثبّته من صفحة التثبيت الرسمية لـ GitHub CLI ثم شغّل gh auth login.');
+  else if (!setup.ghSignedIn()) no('gh غير مسجّل الدخول', 'شغّل gh auth login.');
+  else { ok('gh مسجّل الدخول'); if (setup.ghSetupGit()) ok('git مربوط بتسجيل دخول gh (للمستودعات الخاصة)'); }
+  let c = null;
+  if (!hasConfig()) no('لا يوجد config/office.json', 'شغّل office setup.');
+  else {
+    try {
+      c = lib.loadConfig();
+      const ids = c.agents.map((a) => a.id);
+      if (new Set(ids).size !== ids.length) throw new Error('معرّفات الموظفين مكررة');
+      const missing = c.agents.filter((a) => !a.no_model && !fs.existsSync(path.join(P.agents, a.id, 'instructions.md'))).map((a) => a.id);
+      if (missing.length) throw new Error(`تعليمات ناقصة: ${missing.join('، ')} (office setup)`);
+      ok(`الإعداد سليم (${c.agents.length} موظفين)`);
+    } catch (e) { no(`الإعداد غير سليم: ${e.message}`); c = null; }
+  }
+  fs.existsSync(P.auth) ? ok('كلمة سر الصفحة موجودة') : no('لا توجد كلمة سر للصفحة', 'شغّل office password.');
+  const port = portOf();
+  if (await pageUp(port)) ok(`المنفذ ${port} تشغله صفحة المكتب`);
+  else if (await portFree(port)) ok(`المنفذ ${port} فارغ`);
+  else no(`المنفذ ${port} مشغول ببرنامج آخر`, 'غيّر OFFICE_PORT في ملف .env.');
+  { const problem = await assets.ensureModel(); problem ? warn(problem, 'تحقق من اتصال الإنترنت ثم أعد: office doctor') : ok('مجسّم الشخصيات موجود'); }
+  alive(pidOf('scheduler')) ? ok('المجدول يعمل') : warn('المجدول متوقف', 'office start');
+  (await pageUp(port)) ? ok('الصفحة تعمل') : warn('الصفحة متوقفة', 'office start');
+  if (c) {
+    for (const a of c.agents) {
+      const s = lib.readAgentState(a.id);
+      const when = s.last_run_finished ? new Date(s.last_run_finished).toISOString().slice(0, 16).replace('T', ' ') : null;
+      if (!a.enabled) say(`  ${a.id}: موقوف`);
+      else if (s.status === 'error') warn(`${a.id}: آخر تشغيل فشل (${when || '?'}): ${String(s.error || '').slice(0, 100)}`);
+      else say(`  ${a.id}: ${when ? `آخر تشغيل ${when} (${s.status || '?'})` : 'لم يعمل بعد'}`);
+    }
+  }
+  try { const st = fs.statfsSync(ROOT); const gb = (st.bavail * st.bsize) / 2 ** 30; gb >= 1 ? ok(`المساحة الحرة ${gb.toFixed(1)} GB`) : warn(`المساحة الحرة قليلة: ${gb.toFixed(2)} GB`); } catch { /* old node */ }
+  process.exitCode = bad ? 1 : 0;
+  say(bad ? `\n${bad} مشكلة تحتاج حلاً.` : '\nكل شيء سليم.');
+}
+
+// ---------- run / logs ----------
+async function runAgent(id, flags) {
+  if (!id) fail('الاستعمال: office run <agent>');
+  const c = config();
+  const agent = c.agents.find((a) => a.id === id);
+  if (!agent) fail(`لا يوجد موظف باسم ${id}. الموجودون: ${c.agents.map((a) => a.id).join('، ')}`);
+  if (lib.lockHeld(id)) fail(`${id} يعمل الآن: انتظر حتى ينتهي.`);
+  fs.mkdirSync(P.locks, { recursive: true });
+  const child = spawn(process.execPath, [path.join(__dirname, 'run-agent.js'), id, ...(flags.orders ? ['--orders'] : [])], { cwd: ROOT, stdio: 'inherit' });
+  const lock = path.join(P.locks, `${id}.lock`);
+  fs.writeFileSync(lock, String(child.pid));
+  process.on('SIGINT', () => child.kill('SIGTERM'));
+  child.on('close', (code) => { try { fs.unlinkSync(lock); } catch { /* gone */ } process.exit(code || 0); });
+}
+
+function logs(name, flags) {
+  const n = Number(flags.n) || 40;
+  const file = path.join(P.logs, `${name || 'scheduler'}.log`);
+  if (!fs.existsSync(file)) fail(`لا يوجد سجل ${file}`);
+  const text = fs.readFileSync(file, 'utf8').split('\n');
+  say(text.slice(-n - 1).join('\n').trimEnd());
+  if (flags['no-follow']) return;
+  let pos = fs.statSync(file).size;
+  fs.watchFile(file, { interval: 500 }, (st) => {
+    if (st.size < pos) pos = 0;
+    if (st.size > pos) { const fd = fs.openSync(file, 'r'); const b = Buffer.alloc(st.size - pos); fs.readSync(fd, b, 0, b.length, pos); fs.closeSync(fd); pos = st.size; process.stdout.write(b); }
+  });
+}
+
+// ---------- autostart ----------
+function unitText(user) {
+  const rootRun = user && user !== 'root' ? `User=${user}\n` : '';
+  return `[Unit]
+Description=Office Kit (agents office)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+${rootRun}WorkingDirectory=${ROOT}
+Environment=HOME=${HOME}
+Environment=PATH=${process.env.PATH}
+ExecStart=${process.execPath} ${path.join(__dirname, 'office')} serve
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=75
+
+[Install]
+WantedBy=${user === undefined ? 'default.target' : 'multi-user.target'}
+`;
+}
+function plistText() {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>${LABEL}</string>
+  <key>ProgramArguments</key><array><string>${process.execPath}</string><string>${path.join(__dirname, 'office')}</string><string>serve</string></array>
+  <key>WorkingDirectory</key><string>${ROOT}</string>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>${process.env.PATH}</string><key>HOME</key><string>${HOME}</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${path.join(P.logs, 'launchd.log')}</string>
+  <key>StandardErrorPath</key><string>${path.join(P.logs, 'launchd.log')}</string>
+</dict></plist>
+`;
+}
+const hasSystemd = () => process.platform === 'linux' && fs.existsSync('/run/systemd/system');
+
+async function autostart(mode, flags) {
+  const dry = Boolean(flags['dry-run']);
+  if (!['on', 'off'].includes(mode)) fail('الاستعمال: office autostart on|off [--dry-run]');
+  const user = os.userInfo().username;
+  const mark = (v) => { if (dry) return; fs.mkdirSync(RUN, { recursive: true }); if (v) fs.writeFileSync(path.join(RUN, 'autostart'), v); else { try { fs.unlinkSync(path.join(RUN, 'autostart')); } catch { /* none */ } } };
+  if (process.platform === 'darwin') {
+    if (mode === 'on') {
+      if (!dry) await stopAll();
+      if (!privilegedWrite(plistPath(), plistText(), { dry, why: 'كتابة ملف launchd' })) process.exit(1);
+      fs.mkdirSync(P.logs, { recursive: true });
+      const cmd = `launchctl bootstrap gui/${uid()} "${plistPath()}"`;
+      if (dry) say(`$ ${cmd}`); else if (sh(cmd).status !== 0) fail('تعذّر تحميل وكيل launchd.');
+      mark('launchd'); say(dry ? 'تجريبي: لم يُكتب شيء.' : 'فُعّل التشغيل التلقائي (launchd). المكتب يبدأ مع تسجيل دخولك.');
+    } else {
+      const cmd = `launchctl bootout gui/${uid()}/${LABEL}`;
+      if (dry) { say(`$ ${cmd}`); say(`$ rm ${plistPath()}`); } else { sh(`${cmd} 2>/dev/null`); fs.rmSync(plistPath(), { force: true }); mark(''); say('أُوقف التشغيل التلقائي.'); }
+    }
+    return;
+  }
+  if (!hasSystemd() && dry) say('ملاحظة: هذا الجهاز بلا systemd، فالتنفيذ الفعلي سيفشل هنا؛ هذا ما كان سيُكتب:');
+  else if (!hasSystemd()) {
+    fail('هذا الجهاز بلا systemd (يحدث في WSL القديم). فعّل systemd في WSL (ملف /etc/wsl.conf: [boot] systemd=true ثم wsl --shutdown من ويندوز)، أو شغّل المكتب يدوياً بـ office start.');
+  }
+  if (isRoot) {
+    const owner = (() => { try { return execFileSync('stat', ['-c', '%U', ROOT], { encoding: 'utf8' }).trim(); } catch { return 'root'; } })();
+    if (mode === 'on') {
+      if (!dry) await stopAll();
+      if (!privilegedWrite(systemUnitPath(), unitText(owner), { dry, why: 'كتابة خدمة systemd' })) process.exit(1);
+      for (const cmd of ['systemctl daemon-reload', `systemctl enable --now ${UNIT}`]) if (!privileged(cmd, { dry, why: 'تفعيل الخدمة' })) fail('فشل الأمر.');
+      mark('system'); say(dry ? 'تجريبي: لم يُكتب شيء.' : `فُعّل التشغيل التلقائي (خدمة نظام باسم ${UNIT}).`);
+    } else {
+      for (const cmd of [`systemctl disable --now ${UNIT}`, `rm -f ${systemUnitPath()}`, 'systemctl daemon-reload']) privileged(cmd, { dry, why: 'إيقاف الخدمة' });
+      mark(''); if (!dry) say('أُوقف التشغيل التلقائي.');
+    }
+    return;
+  }
+  // Not root: a user unit; lingering keeps it running without a login session.
+  if (mode === 'on') {
+    if (!dry) await stopAll();
+    if (!privilegedWrite(userUnitPath(), unitText(undefined), { dry, why: 'كتابة خدمة المستخدم' })) process.exit(1);
+    const steps = [['systemctl --user daemon-reload', false], [`systemctl --user enable --now ${UNIT}`, false]];
+    for (const [cmd] of steps) { if (dry) say(`$ ${cmd}`); else if (sh(cmd).status !== 0) fail('فشل الأمر (هل جلسة systemd للمستخدم متاحة؟).'); }
+    if (!privileged(`loginctl enable-linger ${user}`, { dry, why: 'إبقاء المكتب شغالاً بعد إغلاق الجلسة (enable-linger)' })) say('تنبيه: لم يُفعَّل enable-linger؛ المكتب سيتوقف عند خروجك. شغّل: sudo loginctl enable-linger ' + user);
+    mark('user'); say(dry ? 'تجريبي: لم يُكتب شيء.' : `فُعّل التشغيل التلقائي (خدمة مستخدم باسم ${UNIT}).`);
+  } else {
+    for (const cmd of [`systemctl --user disable --now ${UNIT}`, `rm -f ${userUnitPath()}`, 'systemctl --user daemon-reload']) { if (dry) say(`$ ${cmd}`); else sh(`${cmd} 2>/dev/null`); }
+    mark(''); if (!dry) say('أُوقف التشغيل التلقائي.');
+  }
+}
+
+// ---------- domain ----------
+async function domain(name, flags) {
+  const dry = Boolean(flags['dry-run']);
+  if (!name || !/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(name)) fail('الاستعمال: office domain <النطاق>   مثل office.example.com');
+  if (process.platform !== 'linux') fail('office domain للسيرفر على Linux فقط. على جهازك استخدم office start (أو نفق SSH).');
+  const port = portOf();
+  const file = '/etc/caddy/Caddyfile';
+  const begin = '# office-kit begin'; const end = '# office-kit end';
+  const block = `${begin}\n${name} {\n\treverse_proxy 127.0.0.1:${port}\n}\n${end}\n`;
+  let existing = '';
+  try { existing = fs.readFileSync(file, 'utf8'); } catch { /* not installed yet */ }
+  const stripped = existing.replace(new RegExp(`${begin}[\\s\\S]*?${end}\\n?`), '');
+  const next = `${stripped}${stripped && !stripped.endsWith('\n') ? '\n' : ''}${block}`;
+  say(`سأضبط Caddy ليخدم https://${name} ويحوّل إلى الصفحة على المنفذ ${port}. تأكد أن سجل DNS للنطاق يشير إلى هذا السيرفر وأن المنفذين 80 و443 مفتوحان.`);
+  if (!onPath('caddy')) {
+    say('Caddy غير مثبّت: سأثبّته من مستودع التوزيعة. إن فشل فانظر صفحة التثبيت الرسمية لـ Caddy.');
+    if (!privileged('apt-get install -y caddy', { dry, why: 'تثبيت Caddy' })) fail('تعذّر تثبيت Caddy.');
+  }
+  if (!privilegedWrite(file, next, { dry, why: 'كتابة إعداد Caddy' })) process.exit(1);
+  for (const cmd of [`caddy validate --config ${file} --adapter caddyfile`, 'systemctl enable --now caddy', 'systemctl reload caddy']) {
+    if (!privileged(cmd, { dry, why: 'تفعيل Caddy' })) fail(`فشل الأمر: ${cmd}`);
+  }
+  say(dry ? 'تجريبي: لم يُغيَّر شيء.' : `تم. افتح https://${name} (الشهادة تُصدر تلقائياً خلال لحظات).`);
+}
+
+// ---------- backup ----------
+function backup() {
+  if (!onPath('git')) fail('git غير مثبّت.');
+  const dir = path.join(ROOT, 'backup');
+  fs.mkdirSync(dir, { recursive: true });
+  // A repository of its own: the kit's repository never sees these files.
+  if (!fs.existsSync(path.join(dir, '.git'))) { if (spawnSync('git', ['init', '-q'], { cwd: dir }).status !== 0) fail('تعذّر إنشاء مستودع النسخ.'); }
+  for (const f of fs.readdirSync(dir)) if (f !== '.git') fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+  const skipState = new Set(['auth.json', 'locks', 'run', 'requests', 'status.json']);
+  const items = [['config', 'config'], ['agents', 'agents'], ['reports', 'reports'], ['workspace', 'workspace'], ['state', 'state']];
+  for (const [from, to] of items) {
+    const src = path.join(ROOT, from);
+    if (!fs.existsSync(src)) continue;
+    fs.cpSync(src, path.join(dir, to), { recursive: true, filter: (s) => !(from === 'state' && path.dirname(s) === src && skipState.has(path.basename(s))) });
+  }
+  const g = (...a) => spawnSync('git', ['-c', 'user.name=office-kit', '-c', 'user.email=office@localhost', ...a], { cwd: dir, encoding: 'utf8' });
+  g('add', '-A');
+  if (!g('status', '--porcelain').stdout.trim()) return say('لا تغييرات منذ آخر نسخة.');
+  const r = g('commit', '-q', '-m', `backup ${new Date().toISOString()}`);
+  if (r.status !== 0) fail(`فشل حفظ النسخة: ${r.stderr}`);
+  say(`تم حفظ نسخة في ${dir}. (بلا كلمة السر ولا ملف .env.)`);
+}
+
+// ---------- update / uninstall ----------
+async function update() {
+  if (!fs.existsSync(path.join(ROOT, '.git'))) fail('هذا المجلد ليس نسخة git: لا أستطيع التحديث.');
+  const git = (...a) => spawnSync('git', a, { cwd: ROOT, encoding: 'utf8' });
+  const dirty = git('status', '--porcelain', '--untracked-files=no').stdout.trim();
+  if (dirty) fail(`في المجلد تعديلات محلية على ملفات الأداة، لن أحدّث فوقها:\n${dirty}`);
+  const before = git('rev-parse', 'HEAD').stdout.trim();
+  let pull;
+  if (git('symbolic-ref', '-q', 'HEAD').status !== 0) {
+    // Installed at a release tag (detached HEAD): move to the newest tag.
+    const f = git('fetch', '--tags', '--quiet');
+    if (f.status !== 0) fail(`فشل جلب الإصدارات: ${f.stderr.trim()}`);
+    const tag = git('tag', '--sort=-v:refname').stdout.split('\n').filter(Boolean)[0];
+    if (!tag) fail('لا توجد إصدارات (tags) في المستودع.');
+    pull = git('checkout', '--quiet', tag);
+  } else pull = git('pull', '--ff-only');
+  if (pull.status !== 0) fail(`فشل التحديث: ${(pull.stderr || pull.stdout).trim()}`);
+  const after = git('rev-parse', 'HEAD').stdout.trim();
+  if (before === after) return say('أنت على آخر إصدار.');
+  say(`تم التحديث إلى الإصدار ${fs.readFileSync(P.version, 'utf8').trim()}.`);
+  if (running() || autostartKind() || await pageUp()) { say('أعيد التشغيل...'); await bounce(); }
+}
+
+async function uninstall() {
+  await stopAll();
+  if (autostartKind()) await autostart('off', {});
+  const link = path.join(HOME, '.local', 'bin', 'office');
+  try { if (fs.realpathSync(link) === fs.realpathSync(__filename)) { fs.unlinkSync(link); say(`أُزيل الرابط ${link}`); } } catch { /* not ours */ }
+  say(`أُوقف المكتب وأُزيل التشغيل التلقائي. المجلد باقٍ كما هو: ${ROOT}`);
+}
+
+// ---------- help ----------
+const HELP = `office — مكتب الوكلاء
+
+  office setup [--answers ملف.json]   الأسئلة الأولى (وللتشغيل بلا أسئلة: ملف أجوبة)
+  office start [--lan] | stop | restart | status
+  office doctor                       يفحص الجهاز والإعداد
+  office run <موظف> [--orders]        يشغّل موظفاً الآن أمامك
+  office logs [موظف|scheduler|web]    يعرض السجل ويتابعه (--no-follow بدون متابعة، -n 100)
+  office password                     كلمة سر الصفحة
+  office add project [--answers ملف]  يضيف مشروعاً وموظفاً له
+  office remove project <معرّف>
+  office add team [--answers ملف]     يضيف قسم التسويق والتصميم (سبعة موظفين يعملون بالنص فقط)
+  office add brand [--answers ملف]    يضيف براند آخر للقسم
+  office remove team                  يزيل موظفي القسم (مجلدهم المشترك باقٍ)
+  office plan economy|standard        الخطة (التكلفة والمواعيد)
+  office domain <نطاق> [--dry-run]    HTTPS عبر Caddy (سيرفر Linux)
+  office autostart on|off [--dry-run] التشغيل مع الجهاز
+  office backup                       نسخة محلية (بلا أسرار)
+  office update                       يحدّث الأداة (git pull) ويعيد التشغيل
+  office uninstall                    يوقف ويزيل التشغيل التلقائي ويترك المجلد
+  office version | help
+`;
+
+// ---------- main ----------
+// Output cut short by a pipe (`office doctor | head`) is not an error.
+process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); });
+
+async function main() {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const { flags, pos } = parse(rest);
+  switch (cmd) {
+    case 'setup': {
+      await setup.setup({ answersFile: flags.answers, refreshInstructions: Boolean(flags['refresh-instructions']) });
+      const problem = await assets.ensureModel(); // the figures of the 3D page
+      if (problem) say(`! ${problem}\n    الصفحة تعمل لكن بلا شخصيات. أعد المحاولة لاحقاً: office doctor`);
+      break;
+    }
+    case 'serve': serve(); break;
+    case 'start': await start(flags); break;
+    case 'stop': say((await stopAll()) ? 'أُوقف المكتب.' : 'المكتب غير شغّال.'); break;
+    case 'restart': await bounce(flags); break;
+    case 'status': await status(); break;
+    case 'doctor': await doctor(); break;
+    case 'run': await runAgent(pos[0], flags); break;
+    case 'logs': logs(pos[0], flags); break;
+    case 'password': {
+      for (;;) {
+        const a = await setup.askSecret('كلمة السر الجديدة (12 حرفاً أو أكثر)');
+        if (a.length < 12) { say('قصيرة: 12 حرفاً على الأقل.'); if (!process.stdin.isTTY) process.exit(1); continue; }
+        if (a !== await setup.askSecret('أعد كتابتها')) { say('غير متطابقتين.'); if (!process.stdin.isTTY) process.exit(1); continue; }
+        require('./set-password').store(a, false); say('انحفظت كلمة السر (تسري فوراً).'); setup.closeInput(); break;
+      }
+      break;
+    }
+    case 'add':
+      if (!['project', 'team', 'brand'].includes(pos[0])) fail('الاستعمال: office add project | team | brand');
+      {
+        if (pos[0] === 'project') { const p = await setup.addProject({ answersFile: flags.answers }); say(`أُضيف المشروع «${p.name}» (project-${p.id}).`); }
+        else if (pos[0] === 'team') { await setup.addTeam({ answersFile: flags.answers }); say('أُضيف قسم التسويق والتصميم (سبعة موظفين، مجلدهم المشترك workspace/_teams/content).'); }
+        else { const b = await setup.addBrand({ answersFile: flags.answers }); say(`أُضيف البراند «${b.name}» (مجلده workspace/_teams/content/${b.id}؛ أكمل brand.md بنفسك).`); }
+        if (await pageUp() || running()) { await bounce(); } else say('شغّل office start لتراه.');
+      }
+      break;
+    case 'remove':
+      if (pos[0] === 'team') { setup.removeTeam(); say('أُزيل قسم التسويق والتصميم (المجلد المشترك وتقاريرهم باقية).'); }
+      else {
+        if (pos[0] !== 'project' || !pos[1]) fail('الاستعمال: office remove project <معرّف> | office remove team');
+        setup.removeProject(pos[1]); say(`أُزيل المشروع ${pos[1]} (مجلداته وتقاريره باقية).`);
+      }
+      if (await pageUp() || running()) { await bounce(); }
+      break;
+    case 'plan': say(`الخطة الآن: ${setup.setPlan(pos[0])}`); if (await pageUp() || running()) { await bounce(); } break;
+    case 'domain': await domain(pos[0], flags); break;
+    case 'autostart': await autostart(pos[0], flags); break;
+    case 'backup': backup(); break;
+    case 'update': await update(); break;
+    case 'uninstall': await uninstall(); break;
+    case 'version': case '--version': case '-v': say(fs.readFileSync(P.version, 'utf8').trim()); break;
+    case undefined: case 'help': case '--help': case '-h': say(HELP); break;
+    default: console.error(`أمر غير معروف: ${cmd}\n`); console.error(HELP); process.exit(1);
+  }
+}
+
+main().then(() => { if (!['serve', 'logs'].includes(process.argv[2]) && !(process.argv[2] === 'run')) process.exit(process.exitCode || 0); }).catch((e) => { console.error(`خطأ: ${e.message}`); process.exit(1); });

@@ -1,0 +1,30 @@
+#!/usr/bin/env node
+'use strict';
+// Stands in for the GitHub CLI in tests: canned answers for the calls the collectors and setup make.
+//   gh api [--method GET] <endpoint[?query]>   gh auth status | setup-git   gh repo clone <o/r> <dir> [-- args]
+// `repo clone` copies from $FAKE_GH_GIT_BASE/<owner>/<repo> (a local repository the test creates).
+const { spawnSync } = require('child_process');
+const a = process.argv.slice(2);
+const now = new Date().toISOString();
+const out = (v) => { console.log(JSON.stringify(v)); process.exit(0); };
+if (a[0] === 'auth') process.exit(0);
+if (a[0] === 'repo' && a[1] === 'clone') {
+  const base = process.env.FAKE_GH_GIT_BASE || process.env.OFFICE_GIT_BASE;
+  if (!base) { console.error('fake-gh: no FAKE_GH_GIT_BASE'); process.exit(1); }
+  const extra = a.slice(4).filter((x) => x !== '--');
+  const r = spawnSync('git', ['clone', ...extra, `${base.replace(/\/+$/, '')}/${a[2]}`, a[3]], { stdio: 'inherit' });
+  process.exit(r.status || 0);
+}
+if (a[0] === 'api') {
+  const endpoint = a.filter((x) => !x.startsWith('--') && x !== 'GET' && x !== 'api')[0] || '';
+  const p = endpoint.split('?')[0];
+  const repo = (full) => ({ full_name: full, name: full.split('/')[1], default_branch: 'main', pushed_at: now, updated_at: now, archived: false, private: true });
+  if (p === 'user') out({ login: 'octo-test' });
+  if (p === 'user/repos') out([repo('octo-test/demo')]);
+  if (/^repos\/[^/]+\/[^/]+$/.test(p)) out(repo(p.slice(6)));
+  if (/\/actions\/(workflows\/\d+\/)?runs$/.test(p)) out({ workflow_runs: [] });
+  if (p.startsWith('search/')) out({ items: [] });
+  out([]);
+}
+console.error(`fake-gh: unsupported call: ${a.join(' ')}`);
+process.exit(1);

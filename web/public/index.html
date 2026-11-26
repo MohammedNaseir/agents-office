@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#faf7f1">
+  <title>مكتب الوكلاء</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">م</span><h1>مكتب الوكلاء</h1></div>
+      <span id="updated" class="updated"></span>
+      <button id="mode" class="ghost" type="button">الهيكل</button>
+      <button id="admin" class="primary" type="button">الإدارة</button>
+      <button id="logout" class="ghost" type="button">خروج</button>
+    </div>
+    <div id="alerts" class="alerts" aria-live="polite"></div>
+  </header>
+
+  <div id="scene" class="scene"></div>
+  <main id="org" class="org" hidden></main>
+  <nav id="views" class="views" aria-label="زوايا العرض"></nav>
+  <aside id="legend" class="legend" aria-label="دليل الحالات">
+    <button id="legend-toggle" class="legend-toggle" type="button">دليل الحالات</button>
+    <ul>
+      <li><i class="running"></i>شغّال هلأ</li>
+      <li><i class="done"></i>خلّص، وما في شي</li>
+      <li><i class="attention"></i>بده انتباهك</li>
+      <li><i class="error"></i>خطأ بالتشغيل</li>
+      <li><i class="ready"></i>جاهز (بيشتغل عند الطلب)</li>
+      <li><i class="off"></i>معطّل</li>
+      <li><b class="count">2</b>تنبيهات وقرارات مستنياك</li>
+    </ul>
+  </aside>
+  <p id="toast" class="toast" role="status" hidden></p>
+
+  <aside id="panel" class="panel" hidden>
+    <div class="panel-head">
+      <span id="panel-avatar" class="avatar" aria-hidden="true"></span>
+      <div>
+        <h2 id="panel-title"></h2>
+        <p id="panel-meta" class="panel-meta"></p>
+      </div>
+      <button id="panel-close" class="ghost" type="button" aria-label="إغلاق">✕</button>
+    </div>
+    <div class="panel-scroll">
+      <div id="panel-top" class="panel-top"></div>
+      <article id="panel-body" class="report"></article>
+    </div>
+  </aside>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

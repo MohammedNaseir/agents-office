@@ -1,0 +1,15 @@
+# Per-install data: never in the kit's repository
+state/
+logs/
+reports/
+workspace/
+mirrors/
+work/
+backup/
+.env
+/config/office.json
+/agents/
+INITIAL_PASSWORD.txt
+node_modules/
+*.tmp
+web/public/models/Xbot.glb

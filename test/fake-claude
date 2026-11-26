@@ -1,0 +1,28 @@
+#!/usr/bin/env node
+'use strict';
+// Stands in for the `claude` CLI in tests: costs nothing. Reads the prompt on stdin, prints the
+// envelope `claude -p --output-format json` returns with a structured_output that satisfies the
+// runner's schema. Every open order found in the prompt ("أمر منك ... [id] ...") gets a reply.
+const path = require('path');
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('fake-claude 0.0.0'); process.exit(0); }
+if (args[0] === 'auth') { console.log('fake-claude: logged in'); process.exit(0); }
+let prompt = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => { prompt += c; });
+process.stdin.on('end', () => {
+  const ids = [...prompt.matchAll(/أمر منك(?: \([^\n]*?\))? \[([^\]\n]+)\] "/g)].map((m) => m[1]);
+  const where = path.basename(process.cwd());
+  const out = {
+    status: 'done',
+    summary: `fake-claude ran for ${where}`,
+    report_md: `# Fake report\n\nAgent workdir: ${where}\n\nOrders answered: ${ids.length}\n`,
+    alerts: [],
+    order_replies: ids.map((id) => ({ id, reply: `fake reply to ${id}` })),
+  };
+  console.log(JSON.stringify({
+    type: 'result', subtype: 'success', is_error: false, result: 'ok', num_turns: 1, duration_ms: 20, total_cost_usd: 0,
+    usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    modelUsage: { 'fake-model': {} }, structured_output: out,
+  }));
+});
