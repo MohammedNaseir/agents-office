@@ -7,8 +7,8 @@
 //   agent too, so it can be tried before its integration exists); see trial() below.
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
 const lib = require('./lib');
+const engines = require('./engines');
 
 const OUTPUT_SCHEMA = {
   type: 'object',
@@ -273,8 +273,9 @@ async function orderRun(agent, orders) {
       }
     }
     const input = JSON.stringify({ now: lib.localParts(), your_last_report: last, your_last_report_at: before.last_report?.at || null, ...extra }, null, 1);
-    const { output, cost, turns } = callClaude(agent, buildPrompt(agent, input, true));
-    lib.log(id, `claude: turns ${turns}, cost ${cost ?? '?'}`);
+    const res = callEngine(agent, buildPrompt(agent, input, true));
+    const output = res.output;
+    lib.log(id, describe(res));
     applyOutput(id, output);
     lib.updateAgentState(id, { status: before.status && before.status !== 'running' ? before.status : 'done' });
     lib.log(id, 'order run finished');
@@ -287,52 +288,40 @@ async function orderRun(agent, orders) {
   lib.buildStatus();
 }
 
-function callClaude(agent, prompt) {
+// One model call on the engine chosen for the agent (Claude, Codex or Gemini: bin/engines/).
+// Every call is counted, failed ones too: the monitor reads state/usage.jsonl.
+function callEngine(agent, prompt) {
+  const config = lib.loadConfig();
+  const name = engines.resolve({ choice: agent.engine_choice, own: agent.engine_config, office: config.engine });
   const cwd = path.join(lib.P.root, agent.workdir || path.join('work', agent.id));
   fs.mkdirSync(cwd, { recursive: true });
-  const args = [
-    '-p',
-    '--output-format', 'json',
-    '--json-schema', JSON.stringify(OUTPUT_SCHEMA),
-    // The hard limit: only these tools exist for the agent. An empty list means no tools.
-    '--tools', (agent.tools || []).join(','),
-    // Anything not plainly allowed is refused instead of asked: reads stay inside cwd.
-    '--permission-mode', 'dontAsk',
-    '--setting-sources', '',
-    '--strict-mcp-config',
-    '--no-session-persistence',
-  ];
-  if (agent.model) args.push('--model', agent.model);
-
-  // The agent's process gets no secret from .env and no GitHub token.
-  const childEnv = { HOME: process.env.HOME || require('os').homedir(), PATH: process.env.PATH, LANG: process.env.LANG || 'C.UTF-8', ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}), ...(process.env.USER ? { USER: process.env.USER } : {}) };
-  const res = spawnSync(process.env.OFFICE_CLAUDE_BIN || 'claude', args, {
-    cwd, input: prompt, env: childEnv, encoding: 'utf8',
-    timeout: (agent.timeout_minutes || 15) * 60_000, maxBuffer: 64 * 1024 * 1024,
-  });
-  // Said in the owner's words: these are the first things a new office runs into.
-  if (res.error?.code === 'ENOENT') throw new Error('Claude Code غير مثبّت على هذا الجهاز (الأمر claude غير موجود). ثبّته وسجّل الدخول، ثم افحص بالأمر: office doctor');
-  if (res.error?.code === 'ETIMEDOUT') throw new Error(`Claude لم ينهِ العمل خلال ${agent.timeout_minutes || 15} دقيقة فأُوقف. جرّب مرة أخرى، أو اختر نموذجاً أخف لهذا الموظف.`);
-  if (res.error) throw new Error(`claude did not run: ${res.error.message}`);
-  if (res.status !== 0 && /log ?in|logged in|authenticat|unauthori[sz]ed|\/login|api key/i.test(`${res.stderr}${res.stdout}`.slice(0, 2000))) throw new Error('Claude Code غير مسجّل الدخول على هذا الجهاز. شغّل الأمر claude مرة واحدة وسجّل الدخول، ثم افحص بالأمر: office doctor');
-  let out;
+  const count = (usage, error) => {
+    const price = engines.priceOf(name, usage, config);
+    fs.appendFileSync(lib.P.usage, `${JSON.stringify({
+      at: new Date().toISOString(), agent: agent.id, engine: name, model: usage.model || agent.model || 'default',
+      cost_usd: price.cost_usd, priced: price.priced, ...(price.estimated ? { estimated: true } : {}), turns: usage.turns ?? null, seconds: usage.seconds || 0,
+      input: usage.input || 0, output: usage.output || 0, cache_read: usage.cache_read || 0, cache_write: usage.cache_write || 0,
+    })}\n`);
+    return price;
+  };
+  let res;
   try {
-    out = JSON.parse(res.stdout);
-  } catch {
-    throw new Error(`claude returned no JSON (exit ${res.status}): ${(res.stderr || res.stdout || '').slice(0, 400)}`);
+    res = engines.adapter(name).run({
+      agent, prompt, schema: OUTPUT_SCHEMA, cwd, tools: agent.tools || [], model: engines.modelFor(name, agent.model, config),
+      timeoutMs: (agent.timeout_minutes || 15) * 60_000,
+    });
+  } catch (err) {
+    if (err.usage) count(err.usage);
+    throw err;
   }
-  // Every call is counted, failed ones too: the monitor reads this file.
-  const u = out.usage || {};
-  fs.appendFileSync(lib.P.usage, `${JSON.stringify({
-    at: new Date().toISOString(), agent: agent.id, model: Object.keys(out.modelUsage || {}).join('+') || agent.model || 'default',
-    cost_usd: out.total_cost_usd ?? null, turns: out.num_turns ?? null, seconds: Math.round((out.duration_ms || 0) / 1000),
-    input: u.input_tokens || 0, output: u.output_tokens || 0, cache_read: u.cache_read_input_tokens || 0, cache_write: u.cache_creation_input_tokens || 0,
-  })}\n`);
-  if (out.is_error || !out.structured_output) {
-    throw new Error(`claude run failed (${out.subtype || 'no output'}): ${String(out.result || '').slice(0, 400)}`);
-  }
-  return { output: out.structured_output, cost: out.total_cost_usd, turns: out.num_turns };
+  const price = count(res.usage);
+  return { output: res.output, cost: price.cost_usd, turns: res.usage.turns, engine: name, usage: res.usage, priced: price.priced };
 }
+
+// "claude: turns 1, cost 0.02" in the log; the engines that report tokens only say tokens.
+const describe = (res) => (res.engine === 'claude'
+  ? `claude: turns ${res.turns}, cost ${res.cost ?? '?'}`
+  : `${res.engine}: tokens ${res.usage.input + res.usage.cache_read}+${res.usage.output}${res.priced ? `, estimated cost ${res.cost}` : ''}`);
 
 function saveReport(agent, markdown, suffix = '') {
   const { date, time } = lib.localParts();
@@ -347,7 +336,7 @@ function saveReport(agent, markdown, suffix = '') {
 // name, and nothing else changes (no state, no alerts, nothing on the page).
 function trial(agent, fixture) {
   lib.log(agent.id, `trial started (fixture ${fixture})`);
-  const { output } = callClaude(agent, buildPrompt(agent, fs.readFileSync(fixture, 'utf8')));
+  const { output } = callEngine(agent, buildPrompt(agent, fs.readFileSync(fixture, 'utf8')));
   const file = saveReport(agent, output.report_md, '-trial');
   lib.log(agent.id, `trial finished: ${output.status}, report ${file}, alerts it would raise: ${JSON.stringify((output.alerts || []).map((a) => `${a.level} ${a.key}`))}`);
 }
@@ -400,9 +389,9 @@ async function main() {
       patch.summary = collected.skip;
     } else {
       if (!output) {
-        const res = callClaude(agent, buildPrompt(agent, collected.input));
+        const res = callEngine(agent, buildPrompt(agent, collected.input));
         output = res.output;
-        lib.log(id, `claude: turns ${res.turns}, cost ${res.cost ?? '?'}`);
+        lib.log(id, describe(res));
       }
       const file = saveReport(agent, output.report_md);
       lib.log(id, `report ${file}`);

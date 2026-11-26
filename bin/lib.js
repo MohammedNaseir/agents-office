@@ -33,6 +33,8 @@ const P = {
   locks: path.join(ROOT, 'state', 'locks'),
 };
 
+const engines = require('./engines');
+
 const ALERT_SHOWN_HOURS = 48; // an alert leaves the screen this long after it was last seen
 const ALERT_KEPT_DAYS = 30; // and its key is forgotten (so it could alert again) after this
 
@@ -51,7 +53,7 @@ const OPEN_DECISIONS_PER_AGENT = 8;
 // cannot be switched on from the page.
 function loadSettings() {
   const s = readJson(P.settings, {});
-  return { agents: s.agents || {}, daily_budget_usd: s.daily_budget_usd ?? null };
+  return { agents: s.agents || {}, daily_budget_usd: s.daily_budget_usd ?? null, daily_runs: s.daily_runs ?? null };
 }
 
 // What an agent may read, as the owner can set it from the page: nothing, or a read-only copy of
@@ -94,6 +96,10 @@ function loadConfig() {
     a.timeout_minutes = a.timeout_minutes || 15;
     a.model = MODELS.some((m) => m.id === own.model) ? own.model : a.default_model || '';
     a.note = own.note || '';
+    // The account the agent runs on: the owner's choice for it (the page), else its own config, else the office's, else claude.
+    a.engine_choice = engines.valid(own.engine);
+    a.engine_config = engines.valid(a.engine);
+    a.engine = engines.resolve({ choice: a.engine_choice, own: a.engine_config, office: config.engine });
     if (!a.locked && own.enabled === false) a.enabled = false;
     // Permissions granted or narrowed on the page.
     if (READS[own.reads]) { a.tools = [...READS[own.reads].tools]; a.workdir = READS[own.reads].workdir || undefined; }
@@ -104,6 +110,10 @@ function loadConfig() {
     };
   }
   config.daily_budget_usd = settings.daily_budget_usd ?? config.daily_budget_usd ?? null;
+  config.daily_runs = Number(settings.daily_runs ?? config.daily_runs) > 0 ? Math.floor(Number(settings.daily_runs ?? config.daily_runs)) : null;
+  config.engine = engines.valid(config.engine) || engines.DEFAULT;
+  config.engines = config.engines && typeof config.engines === 'object' ? config.engines : {};
+  for (const a of config.agents) a.model_name = engines.modelFor(a.engine, a.model, config);
   return config;
 }
 
@@ -554,6 +564,7 @@ function buildStatus() {
   const config = loadConfig();
   raiseDueReminders(config);
   const alerts = activeAlerts();
+  const todayUse = usageToday(config.timezone);
   const agents = config.agents.map((a) => {
     const s = readAgentState(a.id);
     // A run that was killed (stop, timeout, reboot) never wrote its end: show it as an error.
@@ -570,7 +581,7 @@ function buildStatus() {
       person: a.person || a.name,
       name: a.name,
       room: a.room,
-      model: a.model,
+      model: a.model, engine: a.engine, engine_choice: a.engine_choice,
       note: a.note,
       locked: a.locked || '',
       project: a.project || '', permissions: a.permissions,
@@ -595,10 +606,31 @@ function buildStatus() {
     decisions: allDecisions(), notes: allNotes(), models: MODELS, changes: recentChanges(),
     password_is_initial: Boolean(readJson(P.auth, {}).initial),
     company: readCompany(), priorities: readPriorities(), archive: listAllArchive(), departments: DEPARTMENTS, max_agents: MAX_AGENTS,
-    usage: { ...readJson(P.usageSummary, {}), daily_budget_usd: config.daily_budget_usd },
+    engine: config.engine, engines: engines.list(), daily_runs: config.daily_runs,
+    usage: { ...readJson(P.usageSummary, {}), daily_budget_usd: config.daily_budget_usd, today_runs: todayUse.runs, by_engine_today: todayUse.by_engine },
   };
   withStateLock(() => writeJson(P.status, status));
   return status;
+}
+
+// What the office's agents used since midnight, office time (state/usage.jsonl, one row per model
+// call): the number of calls, and per engine the calls, tokens and dollars (priced calls only).
+function usageToday(tz, date = new Date()) {
+  const out = { runs: 0, by_engine: {} };
+  if (!fs.existsSync(P.usage)) return out;
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+  const today = day.format(date);
+  for (const line of fs.readFileSync(P.usage, 'utf8').split('\n')) {
+    if (!line) continue;
+    let r; try { r = JSON.parse(line); } catch { continue; } // a half-written line
+    if (day.format(new Date(r.at)) !== today) continue;
+    out.runs++;
+    const e = out.by_engine[r.engine || 'claude'] ||= { runs: 0, tokens: 0, usd: 0, priced_runs: 0 };
+    e.runs++; e.tokens += (r.input || 0) + (r.output || 0) + (r.cache_write || 0); e.usd += r.cost_usd || 0;
+    if (r.priced !== false) e.priced_runs++; // rows from before engines were all Claude, which reports dollars
+  }
+  for (const e of Object.values(out.by_engine)) e.usd = Number(e.usd.toFixed(4));
+  return out;
 }
 
 function log(id, message) {
@@ -611,7 +643,7 @@ function log(id, message) {
 module.exports = {
   P, loadConfig, agentConfig, loadEnv, readJson, writeJson, localParts, withStateLock,
   readAgentState, updateAgentState, mergeAlerts, activeAlerts, buildStatus, log,
-  lockHeld, MODELS, loadSettings, saveSettings, mergeDecisions, answerDecision, allDecisions,
+  lockHeld, usageToday, MODELS, loadSettings, saveSettings, mergeDecisions, answerDecision, allDecisions,
   NOTE_KINDS, addNote, finishNotes, changeNotes, allNotes, replyToOrders,
   workspaceFile, listWorkspace, writeWorkspaceFile, deleteWorkspaceFile, workspaceOf, logChange,
   READS, DEPARTMENTS, MAX_AGENTS, SHARED_WRITES, readCompany, writeCompany, readPriorities, writePriorities, decide, archiveWorkspaceFile, listArchive, listAllArchive, restoreArchive, readInstructions, writeInstructions,
