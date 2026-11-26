@@ -1106,9 +1106,18 @@ function markdown(source) {
 }
 
 // Model, on/off and "run now" for one agent. `compact` is the one-line form of the management list.
+// The model choices are strength tiers, so they mean the same on every engine.
+const TIER_LABEL = { '': 'افتراضي المحرّك', opus: 'الأقوى', sonnet: 'المتوسط', haiku: 'الأخف' };
+const engineLabel = (id) => (status.engines || []).find((e) => e.id === id)?.label || id;
+
 function agentControls(a, compact = false) {
   const select = el('select', { disabled: a.id === 'monitor' },
-    ...status.models.map((m) => el('option', { value: m.id, textContent: m.label, selected: m.id === a.model })));
+    ...status.models.map((m) => el('option', { value: m.id, textContent: TIER_LABEL[m.id] ?? m.label, selected: m.id === a.model })));
+  const engines = status.engines || [];
+  const engineSelect = el('select', {},
+    el('option', { value: '', textContent: `حسب المكتب (${engineLabel(status.engine || 'claude')})`, selected: !a.engine_choice }),
+    ...engines.map((e) => el('option', { value: e.id, textContent: e.label, selected: e.id === a.engine_choice })));
+  engineSelect.addEventListener('change', () => change('/api/agent', { id: a.id, engine: engineSelect.value }, engineSelect).then((ok) => ok && toast(`${a.person}: المحرّك الجديد من التشغيل القادم`)));
   select.addEventListener('change', () => change('/api/agent', { id: a.id, model: select.value }, select).then((ok) => ok && toast(`${a.person}: الموديل الجديد من التشغيل القادم`)));
   const on = el('input', { type: 'checkbox', checked: a.enabled, disabled: Boolean(a.locked) });
   on.addEventListener('change', () => change('/api/agent', { id: a.id, enabled: on.checked }, on));
@@ -1120,7 +1129,9 @@ function agentControls(a, compact = false) {
     el('div', { className: 'setting' }, el('b', { textContent: 'الحالة' }), toggle,
       el('small', { textContent: a.locked || `موعده: ${a.schedule}. لما توقفه ما بيشتغل ولا بيستهلك.` })),
     el('div', { className: 'setting' }, el('b', { textContent: 'الموديل' }), select,
-      el('small', { textContent: a.id === 'monitor' ? 'المراقب بيحسب أرقام بس وما بيستخدم Claude.' : 'الأقوى أدق وأغلى، والأخف أسرع وأرخص. التغيير بيتطبّق من التشغيل الجاي.' })),
+      el('small', { textContent: a.id === 'monitor' ? 'المراقب بيحسب أرقام بس وما بيستخدم أي موديل.' : 'الأقوى أدق وأغلى، والأخف أسرع وأرخص. التغيير بيتطبّق من التشغيل الجاي.' })),
+    engines.length && a.id !== 'monitor' ? el('div', { className: 'setting' }, el('b', { textContent: 'المحرّك' }), engineSelect,
+      el('small', { textContent: 'أي حساب يشغّل هذا الموظف. Claude وChatGPT وGemini لكلٍّ اشتراكه وأداته على جهازك.' })) : '',
     el('div', { className: 'setting' }, el('b', { textContent: 'تشغيل يدوي' }), run,
       el('small', { textContent: 'بيعمل تقريره هلأ بدل ما تستنى موعده.' })));
 }
@@ -1322,6 +1333,10 @@ async function fillPanel(withReport, force = false) {
     const budget = el('input', { type: 'number', min: '0', step: '0.5', placeholder: 'بدون حد', value: u.daily_budget_usd ?? '' });
     const save = el('button', { type: 'button', className: 'ghost', textContent: 'حفظ' });
     save.addEventListener('click', () => change('/api/budget', { usd: budget.value === '' ? null : Number(budget.value) }, save).then((ok) => ok && toast('انحفظ الحد اليومي')));
+    const runsCap = el('input', { type: 'number', min: '1', step: '1', placeholder: 'بدون حد', value: status.daily_runs ?? '' });
+    const saveRuns = el('button', { type: 'button', className: 'ghost', textContent: 'حفظ' });
+    saveRuns.addEventListener('click', () => change('/api/budget', { runs: runsCap.value === '' ? null : Number(runsCap.value) }, saveRuns).then((ok) => ok && toast('انحفظ حد التشغيلات اليومي')));
+    const byEngine = Object.entries(u.by_engine_today || {});
     const monitor = el('button', { type: 'button', className: 'ghost', textContent: 'تقرير المراقب' });
     monitor.addEventListener('click', () => openAgent('monitor'));
     const tabs = [['now', `المطلوب منك${open.length ? ` (${open.length})` : ''}`], ['agents', 'الوكلاء والاستهلاك'], ['office', 'المكتب'], ['access', 'الأمان'], ['log', 'السجل']];
@@ -1339,10 +1354,14 @@ async function fillPanel(withReport, force = false) {
       ],
       agents: () => [
         section('الاستهلاك',
-        el('p', { className: 'usage', textContent: `المكتب اليوم $${(u.today_usd ?? 0).toFixed(2)} · آخر 7 أيام $${(u.week_usd ?? 0).toFixed(2)}` }),
-        el('div', { className: 'controls' }, el('span', { textContent: 'الحد اليومي ($)' }), budget, save, monitor)),
+        el('p', { className: 'usage', textContent: `المكتب اليوم $${(u.today_usd ?? 0).toFixed(2)} · آخر 7 أيام $${(u.week_usd ?? 0).toFixed(2)}${u.today_runs != null ? ` · ${u.today_runs} تشغيل${status.daily_runs ? ` من ${status.daily_runs}` : ''}` : ''}` }),
+        byEngine.length > 1 ? el('p', { className: 'hint-line', textContent: byEngine.map(([id, e]) => `${engineLabel(id)}: ${e.runs} تشغيل · ${Number(e.tokens || 0).toLocaleString('en')} توكن · ${e.priced_runs ? `$${(e.usd ?? 0).toFixed(2)}` : 'بلا سعر'}`).join(' — ') }) : '',
+        el('div', { className: 'controls' }, el('span', { textContent: 'الحد اليومي ($)' }), budget, save, monitor),
+        status.engines ? el('div', { className: 'controls' }, el('span', { textContent: 'حد التشغيلات اليومي' }), runsCap, saveRuns) : '',
+        status.engines ? el('p', { className: 'hint-line', textContent: 'يوقف التشغيلات المجدولة لباقي اليوم عند بلوغه؛ يفيد مع اشتراكات ChatGPT وGemini التي لا تُحسب بالدولار. ما تطلبه بنفسك يبقى يعمل.' }) : ''),
         section('الوكلاء', ...status.agents.map((a) => el('div', { className: 'agent-row' },
         el('div', { className: 'agent-name' }, el('b', { textContent: a.person }), el('span', { textContent: ` ${a.name} · ${statusText(a)}` }),
+          a.engine && status.engine && a.engine !== status.engine ? el('em', { className: 'engine-tag', textContent: engineLabel(a.engine) }) : '',
           el('small', { textContent: `${a.schedule}${u.by_agent_today?.[a.id] ? ` · اليوم $${u.by_agent_today[a.id].usd.toFixed(2)}` : ''}` })),
         agentControls(a, true)))),
       ],
