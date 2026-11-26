@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { t } = require('./i18n');
 
 const FILE = path.join(__dirname, '..', 'web', 'public', 'models', 'Xbot.glb');
 const SHA256 = '002f8d269de68e5dce3d25195caf390d1aa359bbfaae3fcf4c8dc78ec36c3ba5';
@@ -20,11 +21,11 @@ async function ensureModel() {
   try {
     if (/^https?:\/\//.test(src)) {
       const res = await fetch(src, { signal: AbortSignal.timeout(120_000) });
-      if (!res.ok) return `تعذّر تنزيل مجسّم الشخصيات (HTTP ${res.status})`;
+      if (!res.ok) return t('assets.http', { status: res.status });
       data = Buffer.from(await res.arrayBuffer());
     } else data = fs.readFileSync(src);
-  } catch (err) { return `تعذّر تنزيل مجسّم الشخصيات (${err.message})`; }
-  if (hashOf(data) !== SHA256) return 'ملف مجسّم الشخصيات الذي نزل لا يطابق المتوقع، فلم يُحفظ';
+  } catch (err) { return t('assets.fail', { err: err.message }); }
+  if (hashOf(data) !== SHA256) return t('assets.hash');
   fs.mkdirSync(path.dirname(FILE), { recursive: true });
   fs.writeFileSync(FILE, data);
   return '';

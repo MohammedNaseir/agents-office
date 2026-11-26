@@ -10,6 +10,7 @@ const path = require('path');
 const crypto = require('crypto');
 const readline = require('readline');
 const { P } = require('./lib');
+const { t } = require('./i18n');
 
 function store(password, initial) {
   const salt = crypto.randomBytes(16);
@@ -27,19 +28,20 @@ if (require.main === module) {
     store(password, true);
     const file = path.join(P.root, 'INITIAL_PASSWORD.txt');
     fs.writeFileSync(file, `${password}\n`, { mode: 0o600 });
-    console.log(`Password written to ${file}. Read it, then delete the file.`);
+    console.log(t('pw.written', { file }));
   } else {
+    const PROMPT = t('pw.ask');
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    rl._writeToOutput = (text) => { if (text.includes('\n') || text.startsWith('New')) rl.output.write(text.replace(/[^\n]*$/, (t) => (t.startsWith('New') ? t : ''))); };
-    rl.question('New password (12 characters or more): ', (password) => {
+    rl._writeToOutput = (text) => { if (text.includes('\n') || text.startsWith(PROMPT)) rl.output.write(text.replace(/[^\n]*$/, (t) => (t.startsWith(PROMPT) ? t : ''))); };
+    rl.question(PROMPT, (password) => {
       rl.close();
       process.stdout.write('\n');
       if (password.length < 12) {
-        console.error('Too short: nothing changed.');
+        console.error(t('pw.short'));
         process.exit(1);
       }
       store(password, false);
-      console.log('Password saved.');
+      console.log(t('pw.saved'));
     });
   }
 }

@@ -221,7 +221,7 @@ module.exports = { createScheduler, latestSlot, wall };
 
 if (require.main === module) {
   let s;
-  try { s = createScheduler(); s.begin(); } catch (err) { console.error(`المجدول لم يبدأ: ${err.message}`); process.exit(1); }
+  try { s = createScheduler(); s.begin(); } catch (err) { console.error(require('./i18n').t('sched.noStart', { err: err.message })); process.exit(1); }
   const stop = () => s.shutdown().then(() => process.exit(0));
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
