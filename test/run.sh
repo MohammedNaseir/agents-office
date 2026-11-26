@@ -23,9 +23,10 @@ trap cleanup EXIT
 
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
-# X '<bash code>': runs as the test user, fakes first on PATH, HOME as in a real login.
+# X '<bash code>': runs as the test user, fakes first on PATH, HOME as in a real login. The terminal
+# language is Arabic unless a step says otherwise (a pipe would pick English): OFFICE_LANG=en office ...
 X() {
-  docker exec -u tester -w /home/tester -e HOME=/home/tester -e FAKE_GH_GIT_BASE=/home/tester/gitbase \
+  docker exec -u tester -w /home/tester -e HOME=/home/tester -e FAKE_GH_GIT_BASE=/home/tester/gitbase -e OFFICE_LANG=ar \
     -e PATH=/home/tester/fakebin:/home/tester/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     "$NAME" bash -c "$1"
 }
@@ -58,6 +59,8 @@ cat > "$WORK/answers-codex.json" <<'JSON'
 JSON
 cat > "$WORK/helpers.sh" <<'SH'
 # Helpers for the engine steps (run inside the container as the test user).
+# arabic: reads stdin, succeeds when it holds Arabic letters.
+arabic() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.exit(/[\u0600-\u06FF]/.test(s)?0:1))'; }
 wait_page() { for i in $(seq 1 30); do curl -sf -b /tmp/cj http://127.0.0.1:4800/api/status >/dev/null && return 0; sleep 1; done; return 1; }
 # order_to <agent> <text>: an order from the page; waits for the answer and prints it.
 order_to() {
@@ -98,6 +101,15 @@ step "install.sh from the local checkout with an answers file" \
   'git --version >/dev/null 2>&1; OFFICE_REPO=/home/tester/kit-repo OFFICE_ANSWERS=/home/tester/answers.json OFFICE_NO_START=1 bash /home/tester/kit-repo/install.sh && test -x ~/.local/bin/office && test -f ~/office/config/office.json && test -f ~/office/agents/manager/instructions.md && test "$(stat -c %a ~/office/.env)" = 600'
 step "install.sh again, piped (curl | bash style), changes nothing harmful" \
   'cat /home/tester/kit-repo/install.sh | OFFICE_REPO=/home/tester/kit-repo OFFICE_ANSWERS=/home/tester/answers.json OFFICE_NO_START=1 bash'
+step "install.sh with OFFICE_LANG=en gives the same config as with ar, and prints no Arabic" '
+  . ~/helpers.sh
+  out=$(OFFICE_LANG=en OFFICE_DIR=/home/tester/office-en OFFICE_REPO=/home/tester/kit-repo OFFICE_ANSWERS=/home/tester/answers.json OFFICE_NO_START=1 bash /home/tester/kit-repo/install.sh 2>&1); rc=$?
+  ln -sf ~/office/bin/office ~/.local/bin/office
+  [ $rc = 0 ] || { echo "$out"; exit 1; }
+  echo "$out" | head -n 1 | grep -q "^Language: English"
+  if echo "$out" | arabic; then echo "$out" | grep -P "[\x{0600}-\x{06FF}]" || true; exit 1; fi
+  node -e "const a=require(\"/home/tester/office/config/office.json\"), b=require(\"/home/tester/office-en/config/office.json\"); require(\"assert\").deepStrictEqual(a,b)"
+  rm -rf ~/office-en'
 step "office doctor" 'office doctor'
 step "office start" 'office start'
 step "login page returns 200" 'test "$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:4800/login.html)" = 200'
@@ -213,6 +225,60 @@ step "office update: refuses local changes, then fast-forwards" '
 step "autostart and domain dry runs print what they would do" '
   office autostart on --dry-run | grep -q "ExecStart=" && office domain office.example.com --dry-run | grep -q "reverse_proxy"'
 step "office logs, version, help" 'office logs scheduler --no-follow -n 3 | grep -q scheduler && office version && office help | grep -q setup'
+step "office lang shows, saves and clears the choice" '
+  set -e; . ~/helpers.sh
+  git clone -q ~/kit-repo ~/office-lang && cd ~/office-lang
+  export -n OFFICE_LANG; unset OFFICE_LANG
+  ./bin/office lang | grep -q "English (automatic)"
+  ./bin/office lang ar | grep -q "ar\|العربية"; grep -q "^OFFICE_LANG=ar$" .env
+  ./bin/office lang | arabic
+  OFFICE_LANG=en ./bin/office lang | grep -q "English (from the OFFICE_LANG variable)"
+  ./bin/office lang en >/dev/null; grep -q "^OFFICE_LANG=en$" .env; [ "$(grep -c OFFICE_LANG .env)" = 1 ]
+  ./bin/office lang | grep -q "English (from the .env file)"
+  ./bin/office lang auto >/dev/null; ! grep -q OFFICE_LANG .env 2>/dev/null
+  if ./bin/office lang fr >/dev/null 2>&1; then exit 1; fi
+  ./bin/office help | grep -q "office lang"'
+step "office help, status, doctor, versions, engine: English has no Arabic, Arabic has Arabic" '
+  set -e; . ~/helpers.sh
+  noar() { if arabic; then exit 1; fi; }
+  OFFICE_LANG=en office help | noar
+  OFFICE_LANG=en office status | noar
+  OFFICE_LANG=en office doctor | grep -E "^(✓|✗)" | noar
+  OFFICE_LANG=en office doctor | head -n 1 | noar
+  OFFICE_LANG=en office versions | head -n 1 | noar
+  OFFICE_LANG=en office engine | head -n 1 | noar
+  OFFICE_LANG=en office engine | grep gemini | grep -q "not installed"
+  OFFICE_LANG=ar office help | arabic
+  OFFICE_LANG=ar office status | arabic
+  OFFICE_LANG=ar office doctor | arabic
+  OFFICE_LANG=ar office versions | head -n 1 | arabic
+  OFFICE_LANG=ar office engine | grep gemini | arabic
+  OFFICE_LANG=en office doctor | grep -q "Everything is fine"
+  OFFICE_LANG=en office status | grep -q "^Agents: "
+  OFFICE_LANG=en office run nobody 2>&1 | grep -q "There is no agent named nobody"'
+step "unattended setup with OFFICE_LANG=en and ar writes the same config" '
+  set -e; . ~/helpers.sh
+  for l in en ar; do
+    git clone -q ~/kit-repo ~/office-$l && cd ~/office-$l && OFFICE_LANG=$l node -e "require(\"./bin/setup\").setup({answersFile:\"/home/tester/answers.json\"}).then(()=>process.exit(0))" >/tmp/setup-$l.txt
+    cd ~
+  done
+  node -e "const r=n=>require(\"/home/tester/office-\"+n+\"/config/office.json\"); require(\"assert\").deepStrictEqual(r(\"en\"),r(\"ar\"))"
+  ! arabic < /tmp/setup-en.txt; arabic < /tmp/setup-ar.txt'
+step "interactive office setup in English through a pseudo-terminal, answers y/n" '
+  set -e; . ~/helpers.sh
+  cd ~/office-en
+  printf "\n\n\n\n\n\n\n\ny\nn\ny\ny\nn\n\n\n\n\n\n\n\nn\n" > /tmp/ans.txt
+  OFFICE_LANG=en OFFICE_MODEL_SRC=/nonexistent script -qec "bin/office setup" /dev/null < /tmp/ans.txt > /tmp/pty.txt
+  tr -d "\r" < /tmp/pty.txt > /tmp/pty2.txt
+  grep -q "^Language: English" /tmp/pty2.txt
+  grep -q "(yes/no)" /tmp/pty2.txt && grep -q "Do you want a marketing and design team" /tmp/pty2.txt && grep -q "Page password\|Change the page password" /tmp/pty2.txt
+  sed -E "s/\[[^]]*\]//g; s/\"[^\"]*\"//g" /tmp/pty2.txt | grep -v "^!" > /tmp/pty3.txt
+  if arabic < /tmp/pty3.txt; then cat /tmp/pty3.txt; exit 1; fi
+  node -e "const c=require(\"/home/tester/office-en/config/office.json\"); process.exit(c.agents.length===11&&c.agents.some(a=>a.id===\"project-shop\")&&c.brands.length===1?0:1)"
+  cd ~; rm -rf ~/office-en ~/office-ar ~/office-lang'
+step "yes/no accepts y, yes and نعم in both languages" '
+  cd ~/kit-repo && for a in y yes نعم ن; do for l in en ar; do r=$(printf "%s\n" "$a" | OFFICE_LANG=$l node -e "const s=require(\"./bin/setup\");s.askYes(\"q\",false).then(v=>{console.log(v);process.exit(0)})" | tail -n 1 | awk "{print \$NF}"); [ "$r" = true ] || { echo "$a/$l: $r"; exit 1; }; done; done
+  for a in n no لا; do r=$(printf "%s\n" "$a" | OFFICE_LANG=en node -e "const s=require(\"./bin/setup\");s.askYes(\"q\",true).then(v=>{console.log(v);process.exit(0)})" | tail -n 1 | awk "{print \$NF}"); [ "$r" = false ] || { echo "$a: $r"; exit 1; }; done'
 step "office stop" 'office stop && sleep 1 && ! curl -sf -o /dev/null http://127.0.0.1:4800/login.html && ! test -e ~/office/state/run/serve.pid'
 
 echo
