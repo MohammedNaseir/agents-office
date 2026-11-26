@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const readline = require('readline');
 const { execFileSync } = require('child_process');
 const { P } = require('./lib');
+const engines = require('./engines');
 const { store } = require('./set-password');
 
 // Generic names: none of them belongs to a real office. A second, third, fourth project follower take the next ones.
@@ -19,8 +20,8 @@ const TEAM_IDS = Object.keys(TEAM_PEOPLE);
 const TEAM_SHARE = 'content';
 const hasTeam = (config) => (config?.agents || []).some((a) => a.share === TEAM_SHARE);
 const PLANS = {
-  economy: { label: 'اقتصادي: المدير مرة في اليوم، متابع GitHub كل 3 ساعات بنموذج haiku (الأرخص)', manager: { daily: ['08:00'] }, managerModel: 'sonnet', github: { every_hours: 3 }, githubModel: 'haiku', project: { daily: ['20:00'] }, projectModel: 'sonnet', marketing: { on_demand: true }, design: { on_demand: true }, headModel: 'sonnet', writerModel: 'sonnet', teamModel: 'haiku' },
-  standard: { label: 'عادي: المدير مرتين في اليوم، متابع GitHub كل ساعة، الكل بنموذج sonnet (أغلى)', manager: { daily: ['08:00', '16:30'] }, managerModel: 'sonnet', github: { every_hours: 1 }, githubModel: 'sonnet', project: { daily: ['20:00'] }, projectModel: 'sonnet', marketing: { daily: ['19:30'] }, design: { daily: ['21:00'] }, headModel: 'sonnet', writerModel: 'sonnet', teamModel: 'sonnet' },
+  economy: { runs: 30, label: 'اقتصادي: المدير مرة في اليوم، متابع GitHub كل 3 ساعات بنموذج haiku (الأرخص)', manager: { daily: ['08:00'] }, managerModel: 'sonnet', github: { every_hours: 3 }, githubModel: 'haiku', project: { daily: ['20:00'] }, projectModel: 'sonnet', marketing: { on_demand: true }, design: { on_demand: true }, headModel: 'sonnet', writerModel: 'sonnet', teamModel: 'haiku' },
+  standard: { runs: 80, label: 'عادي: المدير مرتين في اليوم، متابع GitHub كل ساعة، الكل بنموذج sonnet (أغلى)', manager: { daily: ['08:00', '16:30'] }, managerModel: 'sonnet', github: { every_hours: 1 }, githubModel: 'sonnet', project: { daily: ['20:00'] }, projectModel: 'sonnet', marketing: { daily: ['19:30'] }, design: { daily: ['21:00'] }, headModel: 'sonnet', writerModel: 'sonnet', teamModel: 'sonnet' },
 };
 
 const read = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fallback; } };
@@ -134,6 +135,9 @@ function buildConfig(answers) {
     port: answers.port || 4800,
     plan: answers.plan,
     daily_budget_usd: answers.daily_budget_usd ?? 2,
+    ...(answers.daily_runs ? { daily_runs: answers.daily_runs } : {}),
+    ...(answers.engine && answers.engine !== 'claude' ? { engine: answers.engine } : {}),
+    ...(answers.engines ? { engines: answers.engines } : {}),
     github: { user: answers.github?.user || '', orgs: answers.github?.orgs || [], ci_ignore_workflows: answers.github?.ci_ignore_workflows || [] },
     projects: (answers.projects || []).map((p) => ({ id: p.id, name: p.name, repos: p.repos || [] })),
     features: answers.features || {},
@@ -264,6 +268,21 @@ function ensureTeamFiles(config) {
 }
 
 // ---------- `office setup` ----------
+// What each engine's CLI is on this machine, as words the owner can read in the setup question.
+function engineStates() {
+  return engines.NAMES.map((id) => ({ id, ...engines.adapter(id).probe() }));
+}
+const stateWord = (e) => (!e.installed ? 'غير مثبّت' : e.signed_in === true ? 'مثبّت ومسجّل' : e.signed_in === false ? 'مثبّت وغير مسجّل' : 'مثبّت');
+async function askEngine(currentEngine) {
+  const found = engineStates();
+  const ready = found.find((e) => e.installed && e.signed_in !== false);
+  const def = engines.valid(currentEngine) || (found[0].installed ? 'claude' : ready?.id || 'claude');
+  console.log(`الحسابات التي تُشغَّل عليها الوكلاء:\n${found.map((e) => `  ${e.id} — ${stateWord(e)}${e.id === 'gemini' ? ' (تجريبي)' : ''}`).join('\n')}`);
+  let a;
+  do { a = await ask('على أي حساب تريد تشغيل الوكلاء؟', def); } while (!engines.valid(a) && console.log('اكتب claude أو codex أو gemini.') === undefined);
+  return a;
+}
+
 async function setup(opts = {}) {
   const current = read(P.config, null);
   const file = opts.answersFile ? read(path.resolve(opts.answersFile), null) : null;
@@ -280,6 +299,10 @@ async function setup(opts = {}) {
     A.plan = file.plan || cur.plan || 'economy';
     A.daily_budget_usd = file.daily_budget_usd ?? cur.daily_budget_usd ?? 2;
     A.port = file.port || cur.port || 4800;
+    A.engine = engines.valid(file.engine ?? cur.engine) || 'claude';
+    if (file.engine !== undefined && !engines.valid(file.engine)) throw new Error(`حقل engine غير معروف: ${file.engine} (claude أو codex أو gemini)`);
+    A.daily_runs = file.daily_runs !== undefined ? file.daily_runs : current ? cur.daily_runs : PLANS[A.plan].runs;
+    A.engines = cur.engines;
     A.github = { user: file.github?.user ?? cur.github?.user ?? ghUser(), orgs: file.github?.orgs ?? cur.github?.orgs ?? [], ci_ignore_workflows: file.github?.ci_ignore_workflows ?? cur.github?.ci_ignore_workflows ?? [] };
     A.names = { manager: file.manager || curAgent('manager') || DEFAULT_NAMES.manager, github: file.github_follower || curAgent('github') || DEFAULT_NAMES.github, monitor: curAgent('monitor') || DEFAULT_NAMES.monitor };
     const wantTeam = file.team ?? hasTeam(cur);
@@ -302,6 +325,9 @@ async function setup(opts = {}) {
     do { A.plan = await ask('الخطة', cur.plan || 'economy'); } while (!PLANS[A.plan] && console.log('اكتب economy أو standard.') === undefined);
     A.daily_budget_usd = cur.daily_budget_usd ?? 2;
     A.port = cur.port || 4800;
+    A.engine = await askEngine(cur.engine);
+    A.daily_runs = current ? cur.daily_runs : PLANS[A.plan].runs;
+    A.engines = cur.engines;
     const detected = ghUser();
     A.github = { user: await ask('اسم مستخدمك على GitHub', cur.github?.user || detected), orgs: splitList(await ask('منظمات GitHub التي تتابعها (افصل بفاصلة، أو اتركها فارغة)', (cur.github?.orgs || []).join(','))), ci_ignore_workflows: cur.github?.ci_ignore_workflows || [] };
     A.names = { manager: await ask('اسم المدير العام', curAgent('manager') || DEFAULT_NAMES.manager), github: await ask('اسم متابع GitHub', curAgent('github') || DEFAULT_NAMES.github), monitor: curAgent('monitor') || DEFAULT_NAMES.monitor };
@@ -337,7 +363,7 @@ async function setup(opts = {}) {
 
   const config = buildConfig(A);
   // What the owner changed by hand in config/office.json beyond these questions is kept.
-  for (const key of ['features']) if (cur[key] && !A.features) config[key] = cur[key];
+  for (const key of ['features', 'engines']) if (cur[key] && !A.features) config[key] = cur[key];
   saveConfig(config);
   if (A.team) ensureTeamFiles(config);
   const kept = writeInstructions(config, { refresh: opts.refreshInstructions });
@@ -466,7 +492,8 @@ async function addBrand(opts = {}) {
 // A rebuilt config keeps what the owner changed on each existing agent (name, person, room, timezone-like fields).
 function rebuildKeepingAgents(old, fresh) {
   fresh.agents = fresh.agents.map((a) => { const o = old.agents.find((x) => x.id === a.id); return o ? { ...a, ...o, team: a.team || o.team } : a; });
-  for (const k of ['features']) if (old[k]) fresh[k] = old[k];
+  if (old.features) fresh.features = old.features;
+  for (const k of ['engine', 'engines', 'daily_runs']) { if (old[k] !== undefined) fresh[k] = old[k]; else delete fresh[k]; }
   fresh.daily_budget_usd = old.daily_budget_usd ?? fresh.daily_budget_usd;
   fresh.port = old.port || fresh.port;
   return fresh;
@@ -485,12 +512,23 @@ function removeProject(id) {
   return config;
 }
 
+// The office's engine, in the config (absent = claude).
+function setEngine(name) {
+  const config = read(P.config, null);
+  if (!config) throw new Error('لا يوجد إعداد');
+  if (name === 'claude') delete config.engine; else config.engine = name;
+  saveConfig(config);
+}
+
 function setPlan(name) {
   if (!PLANS[name]) throw new Error('الخطة economy أو standard');
   const config = read(P.config, null);
   if (!config) throw new Error('لا يوجد إعداد');
   const plan = PLANS[name];
   config.plan = name;
+  // The runs cap follows the plan unless the owner set his own (on the page, or by hand in the config).
+  const planned = Object.values(PLANS).map((p) => p.runs);
+  if (read(P.settings, {}).daily_runs == null && (config.daily_runs == null || planned.includes(config.daily_runs))) config.daily_runs = plan.runs;
   for (const a of config.agents) {
     if (a.id === 'manager') { a.schedule = plan.manager; a.default_model = plan.managerModel; }
     else if (a.id === 'github') { a.schedule = plan.github; a.default_model = plan.githubModel; }
@@ -502,4 +540,4 @@ function setPlan(name) {
   return plan.label;
 }
 
-module.exports = { ensureTeamFiles, setup, addProject, removeProject, addTeam, removeTeam, addBrand, setPlan, ghSetupGit, ghSignedIn, ghUser, slugOf, DEFAULT_NAMES, PLANS, writeInstructions, buildConfig, read, ask, askYes, askSecret, closeInput, validId };
+module.exports = { ensureTeamFiles, setup, addProject, removeProject, addTeam, removeTeam, addBrand, setPlan, setEngine, engineStates, stateWord, ghSetupGit, ghSignedIn, ghUser, slugOf, DEFAULT_NAMES, PLANS, writeInstructions, buildConfig, read, ask, askYes, askSecret, closeInput, validId };

@@ -26,7 +26,7 @@ const parse = (argv) => {
   const flags = {}; const pos = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--answers' || a === '-n') flags[a.replace(/^-+/, '')] = argv[++i];
+    if (a === '--answers' || a === '-n' || a === '--agent') flags[a.replace(/^-+/, '')] = argv[++i];
     else if (a.startsWith('--')) flags[a.slice(2)] = true;
     else pos.push(a);
   }
@@ -227,6 +227,48 @@ async function status() {
   process.exitCode = up && sched ? 0 : 1;
 }
 
+// ---------- engines ----------
+// Per engine: whether it is the office's, and which agents (with a model) run on it.
+function engineUsage(c) {
+  return lib.engines.NAMES.map((id) => ({ id, office: c.engine === id, agents: c.agents.filter((a) => !a.no_model && a.engine === id).map((a) => a.id) }));
+}
+
+async function engine(name, flags) {
+  const c = config();
+  const label = (id) => lib.engines.LABELS[id];
+  if (!name) {
+    const usage = engineUsage(c);
+    for (const e of setup.engineStates()) {
+      const u = usage.find((x) => x.id === e.id);
+      say(`${e.id === c.engine ? '*' : ' '} ${e.id} — ${label(e.id)}: ${setup.stateWord(e)}${e.version ? ` (${e.version})` : ''} — ${u.agents.length ? `الوكلاء: ${u.agents.join('، ')}` : 'لا وكلاء عليه'}`);
+    }
+    say(`\nالمحرّك الافتراضي للمكتب: ${c.engine}  (* في القائمة).  تغييره: office engine <claude|codex|gemini> [--agent <موظف>] [--force]`);
+    return;
+  }
+  const clearing = name === 'default';
+  if (!clearing && !lib.engines.valid(name)) fail('الاستعمال: office engine [claude|codex|gemini] [--agent <موظف>] [--force]  |  office engine default --agent <موظف>');
+  if (clearing && !flags.agent) fail('default يخص موظفاً: office engine default --agent <موظف>');
+  if (flags.agent) {
+    if (typeof flags.agent !== 'string' || !c.agents.some((a) => a.id === flags.agent)) fail(`لا يوجد موظف باسم ${flags.agent}`);
+    if (c.agents.find((a) => a.id === flags.agent).no_model) fail(`${flags.agent} لا يستدعي نموذجاً، فلا محرّك له.`);
+  }
+  if (!clearing && !flags.force) {
+    const p = lib.engines.adapter(name).probe();
+    if (!p.installed) fail(`${label(name)} غير مثبّت على هذا الجهاز (الأمر ${name} غير موجود). ثبّته أولاً، أو اكتب --force لتعيينه مع ذلك.`);
+    if (p.signed_in === false) fail(`${label(name)} غير مسجّل الدخول. سجّل الدخول أولاً، أو اكتب --force لتعيينه مع ذلك.`);
+  }
+  if (flags.agent) {
+    lib.saveSettings((s) => { const own = s.agents[flags.agent] ||= {}; if (clearing) delete own.engine; else own.engine = name; });
+    lib.logChange('owner', flags.agent, clearing ? 'المحرّك: عاد إلى افتراضي المكتب' : `المحرّك: ${label(name)}`);
+    say(clearing ? `${flags.agent}: عاد إلى محرّك المكتب (${c.engine}).` : `${flags.agent} يعمل الآن على ${label(name)}.`);
+  } else {
+    setup.setEngine(name);
+    lib.logChange('owner', '', `محرّك المكتب: ${label(name)}`);
+    say(`المكتب كله (الموظفون بلا اختيار خاص) يعمل الآن على ${label(name)}.`);
+  }
+  if (await pageUp() || running()) { await bounce(); }
+}
+
 // ---------- doctor ----------
 async function doctor() {
   let bad = 0;
@@ -235,12 +277,27 @@ async function doctor() {
   const warn = (m, hint) => say(`! ${m}${hint ? `\n    ${hint}` : ''}`);
   const major = Number(process.versions.node.split('.')[0]);
   major >= 20 ? ok(`Node ${process.versions.node}`) : no(`Node ${process.versions.node} قديم`, 'المطلوب Node 20 أو أحدث.');
-  const claude = bin('claude', 'OFFICE_CLAUDE_BIN');
-  if (!onPath(claude)) no('Claude Code غير موجود في PATH', 'ثبّته من صفحة التثبيت الرسمية لـ Claude Code ثم شغّل claude مرة وسجّل الدخول.');
-  else {
-    ok('Claude Code موجود');
-    const a = spawnSync(claude, ['auth', 'status'], { stdio: 'ignore', timeout: 20_000 });
-    a.status === 0 ? ok('Claude Code مسجّل الدخول') : warn('لم أتأكد من تسجيل الدخول في Claude Code', 'شغّل claude مرة واحدة وسجّل الدخول إن لم تفعل.');
+  // The engines the office's agents run on (an office with no engine setting uses Claude only).
+  let used = ['claude'];
+  if (hasConfig()) { try { used = engineUsage(lib.loadConfig()).filter((e) => e.agents.length || e.office).map((e) => e.id); if (!used.length) used = ['claude']; } catch { /* the config check below says why */ } }
+  if (used.includes('claude')) {
+    const claude = bin('claude', 'OFFICE_CLAUDE_BIN');
+    if (!onPath(claude)) no('Claude Code غير موجود في PATH', 'ثبّته من صفحة التثبيت الرسمية لـ Claude Code ثم شغّل claude مرة وسجّل الدخول.');
+    else {
+      ok('Claude Code موجود');
+      const a = spawnSync(claude, ['auth', 'status'], { stdio: 'ignore', timeout: 20_000 });
+      a.status === 0 ? ok('Claude Code مسجّل الدخول') : warn('لم أتأكد من تسجيل الدخول في Claude Code', 'شغّل claude مرة واحدة وسجّل الدخول إن لم تفعل.');
+    }
+  }
+  const OTHERS = { codex: ['Codex', 'ثبّته من صفحة Codex CLI الرسمية (OpenAI) ثم شغّل: codex login', 'شغّل: codex login'], gemini: ['Gemini CLI', 'ثبّته من صفحة Gemini CLI الرسمية (Google) ثم شغّل gemini مرة وسجّل الدخول', 'شغّل الأمر gemini مرة واحدة وسجّل الدخول'] };
+  for (const [name, [title, install, login]] of Object.entries(OTHERS)) {
+    if (!used.includes(name)) continue;
+    const p = lib.engines.adapter(name).probe();
+    if (!p.installed) { no(`${title} غير موجود في PATH`, install); continue; }
+    ok(`${title} موجود${p.version ? ` (${p.version})` : ''}`);
+    if (p.signed_in === true) ok(`${title} مسجّل الدخول`);
+    else if (p.signed_in === false) no(`${title} غير مسجّل الدخول`, login);
+    else warn(`لم أتأكد من تسجيل الدخول في ${title}`, login);
   }
   const gh = bin('gh', 'OFFICE_GH_BIN');
   if (!onPath(gh)) no('GitHub CLI (gh) غير موجود', 'ثبّته من صفحة التثبيت الرسمية لـ GitHub CLI ثم شغّل gh auth login.');
@@ -493,6 +550,8 @@ const HELP = `office — مكتب الوكلاء
   office add brand [--answers ملف]    يضيف براند آخر للقسم
   office remove team                  يزيل موظفي القسم (مجلدهم المشترك باقٍ)
   office plan economy|standard        الخطة (التكلفة والمواعيد)
+  office engine                       الحسابات الثلاثة (Claude وCodex وGemini): المثبّت والمسجّل ومن يستعمل كلاً منها
+  office engine <اسم> [--agent <موظف>] [--force]   يختار الحساب للمكتب كله أو لموظف (default --agent <موظف> يعيده للافتراضي)
   office domain <نطاق> [--dry-run]    HTTPS عبر Caddy (سيرفر Linux)
   office autostart on|off [--dry-run] التشغيل مع الجهاز
   office backup                       نسخة محلية (بلا أسرار)
@@ -549,6 +608,7 @@ async function main() {
       }
       if (await pageUp() || running()) { await bounce(); }
       break;
+    case 'engine': await engine(pos[0], flags); break;
     case 'plan': say(`الخطة الآن: ${setup.setPlan(pos[0])}`); if (await pageUp() || running()) { await bounce(); } break;
     case 'domain': await domain(pos[0], flags); break;
     case 'autostart': await autostart(pos[0], flags); break;
