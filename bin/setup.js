@@ -236,6 +236,29 @@ function autoId(name, prefix, taken) {
   for (let n = 1; ; n++) if (!taken.includes(`${prefix}${n}`)) return `${prefix}${n}`;
 }
 
+// ---------- the answers file: read and checked before anything is written ----------
+const PLACEHOLDER = /USERNAME|REPO_NAME|YOUR_/;
+function readAnswers(file) {
+  let text;
+  try { text = fs.readFileSync(path.resolve(file), 'utf8'); } catch { throw new Error(t('setup.err.answersFile', { file })); }
+  try {
+    const v = JSON.parse(text.replace(/^\uFEFF/, ''));
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new SyntaxError('not an object');
+    return v;
+  } catch (e) {
+    const m = /line (\d+)/.exec(e.message) || null;
+    const pos = /position (\d+)/.exec(e.message);
+    const line = m ? m[1] : pos ? String(text.slice(0, Number(pos[1])).split('\n').length) : '';
+    throw new Error(t(line ? 'setup.err.json' : 'setup.err.jsonNoLine', { file, line }));
+  }
+}
+function checkSetupAnswers(f, cur) {
+  const owner = String(f.owner ?? cur.owner?.name ?? '').trim();
+  if (!owner || /^YOUR_/.test(owner)) throw new Error(t('setup.err.ownerPlaceholder'));
+  if (f.plan !== undefined && !Object.prototype.hasOwnProperty.call(PLANS, f.plan)) throw new Error(t('setup.err.planValue', { plan: f.plan, economy: t('setup.plan.economy'), standard: t('setup.plan.standard') }));
+  if (f.engine !== undefined && !engines.valid(f.engine)) throw new Error(t('setup.err.engineField', { engine: f.engine }));
+}
+
 // ---------- the project questions (setup and `office add project`) ----------
 function projectFromAnswers(a, config, index) {
   const name = String(a.name || '').trim();
@@ -244,6 +267,7 @@ function projectFromAnswers(a, config, index) {
   if (!validId(id)) throw new Error(t('setup.err.projectId', { id }));
   if ((config?.projects || []).some((p) => p.id === id)) throw new Error(t('setup.err.projectExists', { id }));
   const repos = Array.isArray(a.repos) ? a.repos : splitList(a.repos);
+  for (const r of repos) if (PLACEHOLDER.test(r)) throw new Error(t('setup.err.repoPlaceholder', { repo: r }));
   for (const r of repos) if (!validRepo(r)) throw new Error(t('setup.err.repo', { repo: r }));
   return { id, name, repos, person: a.person || DEFAULT_NAMES.projects[index % DEFAULT_NAMES.projects.length] };
 }
@@ -317,10 +341,10 @@ async function askEngine(currentEngine) {
 
 async function setup(opts = {}) {
   const current = read(P.config, null);
-  const file = opts.answersFile ? read(path.resolve(opts.answersFile), null) : null;
-  if (opts.answersFile && !file) throw new Error(t('setup.err.answersFile', { file: opts.answersFile }));
+  const file = opts.answersFile ? readAnswers(opts.answersFile) : null;
   const unattended = Boolean(file);
   const cur = current || {};
+  if (file) checkSetupAnswers(file, cur);
   const curAgent = (id) => (cur.agents || []).find((a) => a.id === id)?.person;
   const A = {};
 
@@ -359,7 +383,7 @@ async function setup(opts = {}) {
     while (!A.owner) A.owner = await ask(t('setup.q.nameRequired'), '');
     do { A.timezone = await ask(t('setup.q.timezone'), cur.timezone || detectTimezone()); } while (!validTimezone(A.timezone) && console.log(t('setup.badTimezone')) === undefined);
     console.log(t('setup.plans.head', { economy: t('setup.plan.economy'), standard: t('setup.plan.standard') }));
-    do { A.plan = await ask(t('setup.q.plan'), cur.plan || 'economy'); } while (!PLANS[A.plan] && console.log(t('setup.badPlan')) === undefined);
+    do { A.plan = await ask(t('setup.q.plan'), cur.plan || 'economy'); } while (!Object.prototype.hasOwnProperty.call(PLANS, A.plan) && console.log(t('setup.badPlan')) === undefined);
     A.daily_budget_usd = cur.daily_budget_usd ?? 2;
     A.port = cur.port || 4800;
     A.engine = await askEngine(cur.engine);
@@ -435,8 +459,7 @@ async function addProject(opts = {}) {
   if (!hasProgramming(config)) throw new Error(t('setup.err.noProgramming'));
   let project;
   if (opts.answersFile) {
-    const f = read(path.resolve(opts.answersFile), null);
-    if (!f) throw new Error(t('setup.err.answersFile', { file: opts.answersFile }));
+    const f = readAnswers(opts.answersFile);
     project = projectFromAnswers((f.projects && f.projects[0]) || f.project || f, config, config.projects.length);
   } else {
     project = await askProject(config.projects, config.projects.length);
@@ -460,8 +483,7 @@ async function addProgramming(opts = {}) {
   const A = { names: {}, github: {}, projects: [] };
   const cur = {};
   if (opts.answersFile) {
-    const f = read(path.resolve(opts.answersFile), null);
-    if (!f) throw new Error(t('setup.err.answersFile', { file: opts.answersFile }));
+    const f = readAnswers(opts.answersFile);
     A.github = { user: f.github?.user ?? ghUser(), orgs: f.github?.orgs ?? [], ci_ignore_workflows: f.github?.ci_ignore_workflows ?? [] };
     A.names.github = f.github_follower || DEFAULT_NAMES.github;
     const given = f.projects || (f.project ? [f.project] : []);
@@ -501,8 +523,7 @@ function removeProgramming() {
 const configAnswers = (config) => ({ ...config, programming: hasProgramming(config), owner: config.owner.name, names: {}, projects: config.projects.map((p) => ({ ...p, person: config.agents.find((a) => a.id === `project-${p.id}`)?.person })) });
 async function loadAnswers(opts) {
   if (!opts.answersFile) return null;
-  const f = read(path.resolve(opts.answersFile), null);
-  if (!f) throw new Error(t('setup.err.answersFile', { file: opts.answersFile }));
+  const f = readAnswers(opts.answersFile);
   return f;
 }
 
