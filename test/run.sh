@@ -52,6 +52,26 @@ cat > "$WORK/answers-noteam.json" <<'JSON'
 {"owner":"صاحب التجربة","timezone":"Asia/Riyadh","plan":"economy","github":{"user":"octo-test","orgs":[]},
  "projects":[{"name":"متجر","id":"shop","repos":["octo-test/demo"]}],"team":false,"password":"correct horse battery staple"}
 JSON
+cat > "$WORK/answers-codex.json" <<'JSON'
+{"owner":"صاحب التجربة","timezone":"Asia/Riyadh","plan":"economy","engine":"codex","github":{"user":"octo-test","orgs":[]},
+ "projects":[{"name":"متجر","id":"shop","repos":["octo-test/demo"]}],"team":false,"password":"correct horse battery staple"}
+JSON
+cat > "$WORK/helpers.sh" <<'SH'
+# Helpers for the engine steps (run inside the container as the test user).
+wait_page() { for i in $(seq 1 30); do curl -sf -b /tmp/cj http://127.0.0.1:4800/api/status >/dev/null && return 0; sleep 1; done; return 1; }
+# order_to <agent> <text>: an order from the page; waits for the answer and prints it.
+order_to() {
+  curl -sf -b /tmp/cj -H "content-type: application/json" -H "Origin: http://127.0.0.1:4800" -d "{\"agent\":\"$1\",\"kind\":\"order\",\"text\":\"$2\"}" http://127.0.0.1:4800/api/note >/dev/null || return 1
+  for i in $(seq 1 40); do
+    r=$(curl -sf -b /tmp/cj http://127.0.0.1:4800/api/status | T="$2" node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const n=JSON.parse(s).notes.find(n=>n.kind==="order"&&n.text===process.env.T&&n.reply);console.log(n?n.reply:"")})')
+    [ -n "$r" ] && { echo "$r"; return 0; }
+    sleep 1
+  done
+  return 1
+}
+# last_engine <agent>: "<engine> <priced>" of the agent's last usage row.
+last_engine() { A="$1" node -e 'const r=require("fs").readFileSync(process.env.HOME+"/office/state/usage.jsonl","utf8").split("\n").filter(Boolean).map(JSON.parse).filter(x=>x.agent===process.env.A).pop();console.log(r?r.engine+" "+r.priced:"none")'; }
+SH
 cat > "$WORK/brand2.json" <<'JSON'
 {"brand":{"name":"Second Brand","about":"another","platforms":["x"]}}
 JSON
@@ -65,9 +85,12 @@ docker cp "$WORK/kit-repo" "$NAME:/home/tester/kit-repo"
 docker cp "$WORK/answers.json" "$NAME:/home/tester/answers.json"
 docker cp "$WORK/add.json" "$NAME:/home/tester/add.json"
 docker cp "$WORK/answers-noteam.json" "$NAME:/home/tester/answers-noteam.json"
+docker cp "$WORK/answers-codex.json" "$NAME:/home/tester/answers-codex.json"
+docker cp "$WORK/helpers.sh" "$NAME:/home/tester/helpers.sh"
 docker cp "$WORK/brand2.json" "$NAME:/home/tester/brand2.json"
 docker cp "$KIT/test/fake-claude" "$NAME:/home/tester/fakebin/claude"
 docker cp "$KIT/test/fake-gh" "$NAME:/home/tester/fakebin/gh"
+docker cp "$KIT/test/fake-codex" "$NAME:/home/tester/fakebin/codex"
 docker exec "$NAME" bash -c 'chown -R tester:tester /home/tester; chmod +x /home/tester/fakebin/*'
 
 # ---- the steps of SPEC §9 ----
@@ -107,6 +130,44 @@ step "an on-demand member (writer) answers an order too, run with --orders" '
     [ -n "$r" ] && { echo "$r"; grep -q "writer (orders)" ~/office/logs/scheduler.log; exit $?; }
     sleep 1
   done; exit 1'
+step "office engine lists the three engines" '
+  out=$(office engine) && echo "$out" | grep -q "claude" && echo "$out" | grep -q "codex" && echo "$out" | grep -q "gemini" && [ "$(echo "$out" | grep -c " — ")" = 3 ] && echo "$out" | grep "codex" | grep -q "مثبّت ومسجّل" && echo "$out" | grep "gemini" | grep -q "غير مثبّت"'
+step "office engine codex --agent writer: an order to writer is answered through fake-codex" '
+  set -e; . ~/helpers.sh
+  office engine codex --agent writer
+  wait_page
+  r=$(order_to writer "on codex please"); echo "$r" | grep -q "fake codex reply"
+  [ "$(last_engine writer)" = "codex false" ]
+  curl -sf -b /tmp/cj http://127.0.0.1:4800/api/status | node -e "let s=\"\";process.stdin.on(\"data\",d=>s+=d).on(\"end\",()=>{const a=JSON.parse(s).agents.find(a=>a.id===\"writer\");process.exit(a.engine===\"codex\"&&a.engine_choice===\"codex\"?0:1)})"'
+step "office engine default --agent writer puts it back on claude" '
+  set -e; . ~/helpers.sh
+  office engine default --agent writer
+  wait_page
+  r=$(order_to writer "back on claude"); echo "$r" | grep -q "fake reply"
+  if echo "$r" | grep -q codex; then exit 1; fi
+  [ "$(last_engine writer)" = "claude true" ]
+  if grep -q "\"engine\"" ~/office/state/settings.json; then exit 1; fi'
+step "office engine gemini refuses when gemini is not installed, and works with --force" '
+  set -e
+  if office engine gemini >/tmp/eg 2>&1; then exit 1; fi
+  grep -q "غير مثبّت" /tmp/eg
+  if grep -q "\"engine\"" ~/office/config/office.json; then exit 1; fi
+  office engine gemini --force >/dev/null; grep -q "\"engine\": \"gemini\"" ~/office/config/office.json
+  office engine claude >/dev/null
+  if grep -q "\"engine\"" ~/office/config/office.json; then exit 1; fi
+  if office engine nonsense >/dev/null 2>&1; then exit 1; fi
+  if office engine codex --agent nobody >/dev/null 2>&1; then exit 1; fi'
+step "the page API: an agent engine and the runs cap are saved and validated" '
+  set -e; . ~/helpers.sh
+  wait_page
+  post() { curl -s -o /tmp/pr -w "%{http_code}" -b /tmp/cj -H "content-type: application/json" -H "Origin: http://127.0.0.1:4800" -d "$2" http://127.0.0.1:4800$1; }
+  [ "$(post /api/agent "{\"id\":\"social\",\"engine\":\"codex\"}")" = 200 ]; node -e "const s=JSON.parse(require(\"fs\").readFileSync(\"/tmp/pr\",\"utf8\"));const a=s.agents.find(a=>a.id===\"social\");process.exit(a.engine_choice===\"codex\"&&a.engine===\"codex\"?0:1)"
+  [ "$(post /api/agent "{\"id\":\"social\",\"engine\":\"nonsense\"}")" = 400 ]
+  [ "$(post /api/agent "{\"id\":\"social\",\"engine\":\"\"}")" = 200 ]; node -e "const s=JSON.parse(require(\"fs\").readFileSync(\"/tmp/pr\",\"utf8\"));const a=s.agents.find(a=>a.id===\"social\");process.exit(a.engine_choice===\"\"&&a.engine===\"claude\"?0:1)"
+  [ "$(post /api/budget "{\"runs\":12}")" = 200 ]; node -e "const s=JSON.parse(require(\"fs\").readFileSync(\"/tmp/pr\",\"utf8\"));process.exit(s.daily_runs===12&&s.engines.length===3&&s.engine===\"claude\"?0:1)"
+  [ "$(post /api/budget "{\"runs\":-3}")" = 400 ]; [ "$(post /api/budget "{\"runs\":1.5}")" = 400 ]; [ "$(post /api/budget "{}")" = 400 ]
+  [ "$(post /api/budget "{\"usd\":3}")" = 200 ]; node -e "const s=JSON.parse(require(\"fs\").readFileSync(\"/tmp/pr\",\"utf8\"));process.exit(s.daily_runs===12&&s.usage.daily_budget_usd===3?0:1)"
+  [ "$(post /api/budget "{\"runs\":null,\"usd\":2}")" = 200 ]'
 step "a write as writer into a post folder is accepted, into brand.md refused" '
   cd ~/office
   node -e "const l=require(\"./bin/lib\"); const a=l.writeWorkspaceFile(\"writer\",\"acme/posts/2026-11-23-x/copy.md\",\"hi\",true); const b=l.writeWorkspaceFile(\"writer\",\"acme/brand.md\",\"bad\",true); process.exit(a===\"\"&&b!==\"\"?0:1)"
@@ -135,6 +196,14 @@ step "an office set up with team:false has four agents and no _teams folder" '
   git clone -q ~/kit-repo ~/office2 && cd ~/office2 && node -e "require(\"./bin/setup\").setup({answersFile:\"/home/tester/answers-noteam.json\"}).then(()=>process.exit(0))" >/dev/null
   node -e "const c=require(\"/home/tester/office2/config/office.json\"); process.exit(c.agents.length===4&&!c.agents.some(a=>a.share)?0:1)"
   ! test -e ~/office2/workspace/_teams'
+step "a fresh install with engine codex in the answers runs the manager through fake-codex" '
+  set -e
+  git clone -q ~/kit-repo ~/office3 && cd ~/office3 && node -e "require(\"./bin/setup\").setup({answersFile:\"/home/tester/answers-codex.json\"}).then(()=>process.exit(0))" >/dev/null
+  node -e "const c=require(\"/home/tester/office3/config/office.json\"); process.exit(c.engine===\"codex\"&&c.daily_runs===30?0:1)"
+  ~/office3/bin/office run manager >/dev/null; ls ~/office3/reports/*/manager-*.md >/dev/null
+  node -e "const r=require(\"fs\").readFileSync(\"/home/tester/office3/state/usage.jsonl\",\"utf8\").split(\"\\n\").filter(Boolean).map(JSON.parse); process.exit(r.length&&r.every(x=>x.engine===\"codex\")?0:1)"
+  grep -rq "fake-codex" ~/office3/state
+  cd ~/office3; node -e "const l=require(\"./bin/lib\"); const s=l.buildStatus(); process.exit(s.engine===\"codex\"&&s.agents.every(a=>a.engine===\"codex\"||a.id===\"monitor\"||a.engine)?0:1)"'
 step "office remove project, plan, backup" '
   office remove project blog && office plan standard && office plan economy && office backup && test -d ~/office/backup/.git && ! find ~/office/backup -name auth.json -o -name .env | grep -q .'
 step "office update: refuses local changes, then fast-forwards" '

@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+'use strict';
+// Stands in for the `gemini` CLI in tests: costs nothing. Accepts what bin/engines/gemini.js passes
+// (`gemini -p "" -o json --approval-mode plan --skip-trust [-m M]`), reads the prompt on stdin and
+// prints the envelope `-o json` gives: { "response": "...", "stats": { ... } }.
+//   FAKE_GEMINI_BAD_FIRST=1   the first call answers with invalid JSON (the file FAKE_GEMINI_STATE
+//                             remembers it), later calls answer well: exercises the adapter's retry.
+//   FAKE_GEMINI_ALWAYS_BAD=1  every call answers with invalid JSON.
+//   FAKE_GEMINI_FENCE=1       the JSON comes inside a ```json fence with a sentence before it.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('0.0.0-fake'); process.exit(0); }
+const after = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : null; };
+if (after('-o') !== 'json' || after('--approval-mode') !== 'plan' || !args.includes('--skip-trust') || args.indexOf('-p') < 0) { console.error('fake-gemini: unexpected flags'); process.exit(2); }
+let prompt = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => { prompt += c; });
+process.stdin.on('end', () => {
+  const ids = [...prompt.matchAll(/أمر منك(?: \([^\n]*?\))? \[([^\n\]]+)\] "/g)].map((m) => m[1]);
+  const out = {
+    status: 'done',
+    summary: `fake-gemini ran for ${path.basename(process.cwd())}`,
+    report_md: `# Fake report\n\nAgent workdir: ${path.basename(process.cwd())}\n\nOrders answered: ${ids.length}\n`,
+    alerts: [],
+    order_replies: ids.map((id) => ({ id, reply: `fake gemini reply to ${id}` })),
+  };
+  let response = FENCE(JSON.stringify(out));
+  const state = process.env.FAKE_GEMINI_STATE || path.join(os.tmpdir(), 'fake-gemini-state');
+  if (process.env.FAKE_GEMINI_ALWAYS_BAD === '1') response = 'Sorry, here is a summary instead of JSON.';
+  else if (process.env.FAKE_GEMINI_BAD_FIRST === '1' && !fs.existsSync(state)) { fs.writeFileSync(state, '1'); response = '{"status": "done", "summary": '; }
+  console.log(JSON.stringify({ response, stats: { models: { 'fake-gemini': { tokens: { prompt: 900, candidates: 40, cached: 300, total: 940 } } } } }));
+});
+function FENCE(text) { return process.env.FAKE_GEMINI_FENCE === '1' ? `Here is the result:\n\`\`\`json\n${text}\n\`\`\`\n` : text; }

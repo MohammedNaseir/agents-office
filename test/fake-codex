@@ -1,0 +1,61 @@
+#!/usr/bin/env node
+'use strict';
+// Stands in for the `codex` CLI in tests: costs nothing. Accepts what bin/engines/codex.js passes
+// (`codex exec ... --output-schema F --json -o F [-m M] [-C D] -`), reads the prompt on stdin, writes
+// the final message to the -o file and prints JSONL events with a turn.completed usage event.
+// Like the real tool it refuses a schema that is not strict (additionalProperties false and every
+// property required, nested objects too). Every open order in the prompt gets a reply.
+const fs = require('fs');
+const path = require('path');
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('codex-cli 0.0.0-fake'); process.exit(0); }
+if (args[0] === 'login' && args[1] === 'status') { console.log('Logged in using ChatGPT'); process.exit(0); }
+if (args[0] !== 'exec') { console.error('fake-codex: only exec is supported'); process.exit(2); }
+const after = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : null; };
+for (const f of ['--skip-git-repo-check', '--ephemeral', '--json']) if (!args.includes(f)) { console.error(`fake-codex: missing ${f}`); process.exit(2); }
+if (after('--sandbox') !== 'read-only') { console.error('fake-codex: sandbox must be read-only'); process.exit(2); }
+if (args[args.length - 1] !== '-') { console.error('fake-codex: the prompt must come on stdin ("-")'); process.exit(2); }
+const schemaFile = after('--output-schema');
+const outFile = after('-o');
+if (!schemaFile || !outFile) { console.error('fake-codex: --output-schema and -o are required'); process.exit(2); }
+const schema = JSON.parse(fs.readFileSync(schemaFile, 'utf8'));
+
+function strictProblem(s, at = '$') {
+  if (!s || typeof s !== 'object') return '';
+  if (s.items) { const p = strictProblem(s.items, `${at}[]`); if (p) return p; }
+  if (s.properties) {
+    if (s.additionalProperties !== false) return `${at}: additionalProperties must be false`;
+    const keys = Object.keys(s.properties);
+    if (keys.some((k) => !(s.required || []).includes(k))) return `${at}: every property must be required`;
+    for (const k of keys) { const p = strictProblem(s.properties[k], `${at}.${k}`); if (p) return p; }
+  }
+  return '';
+}
+
+let prompt = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => { prompt += c; });
+process.stdin.on('end', () => {
+  const bad = strictProblem(schema);
+  if (bad) {
+    console.log(JSON.stringify({ type: 'error', message: `Invalid schema for response_format: ${bad}` }));
+    console.log(JSON.stringify({ type: 'turn.failed', error: { message: `Invalid schema for response_format: ${bad}` } }));
+    process.exit(1);
+  }
+  const ids = [...prompt.matchAll(/أمر منك(?: \([^\n]*?\))? \[([^\n\]]+)\] "/g)].map((m) => m[1]);
+  const known = {
+    status: 'done',
+    summary: `fake-codex ran for ${path.basename(process.cwd())}`,
+    report_md: `# Fake report\n\nAgent workdir: ${path.basename(process.cwd())}\n\nOrders answered: ${ids.length}\n`,
+    alerts: [],
+    order_replies: ids.map((id) => ({ id, reply: `fake codex reply to ${id}` })),
+  };
+  // Strict mode: every property is present; an optional one the model has nothing for is null (arrays: empty).
+  const out = {};
+  for (const [k, sub] of Object.entries(schema.properties)) out[k] = k in known ? known[k] : [].concat(sub.type).includes('array') ? [] : null;
+  fs.writeFileSync(outFile, JSON.stringify(out));
+  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'fake' }));
+  console.log(JSON.stringify({ type: 'turn.started' }));
+  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(out) } }));
+  console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 400, cache_write_input_tokens: 0, output_tokens: 50, reasoning_output_tokens: 10 } }));
+});

@@ -132,6 +132,23 @@ const step = async (name, fn) => {
     assert.strictEqual(count('daily'), d + 2);
     writeConfig(config);
   });
+  await step('over the daily runs cap: agents that call a model skip their slot, the monitor and run-now still run; a new day starts again', async () => {
+    writeConfig({ ...config, daily_runs: 2 });
+    at('2026-03-17T05:05:00Z'); // 08:05: daily and hourly are due
+    const usage = path.join(tmp, 'state', 'usage.jsonl');
+    fs.appendFileSync(usage, `${JSON.stringify({ at: '2026-03-17T02:00:00Z', agent: 'x', cost_usd: 0 })}\n${JSON.stringify({ at: '2026-03-17T03:00:00Z', agent: 'x', engine: 'codex', cost_usd: 0, priced: false })}\n`);
+    fs.appendFileSync(usage, `${JSON.stringify({ at: '2026-03-16T10:00:00Z', agent: 'x', cost_usd: 0 })}\n`); // yesterday: not counted
+    const d = count('daily'), h = count('hourly'), m = count('monitor');
+    s.checkSchedule(); await idle(s); s.checkSchedule(); await idle(s);
+    assert.strictEqual(count('daily'), d); assert.strictEqual(count('hourly'), h);
+    assert.strictEqual(count('monitor'), m + 1);
+    fs.writeFileSync(path.join(tmp, 'state', 'requests', 'daily'), ''); s.checkRequests(); await idle(s);
+    assert.strictEqual(count('daily'), d + 1); // what the owner asks for himself is not capped
+    writeConfig({ ...config, daily_runs: 3 }); // one more run is allowed: the slot (already skipped) is not repeated, the next one runs
+    at('2026-03-18T05:05:00Z'); s.checkSchedule(); await idle(s); // a new day: the count starts from zero
+    assert.strictEqual(count('daily'), d + 2);
+    writeConfig(config);
+  });
   await step('shutdown removes the pid file', async () => {
     s.begin(); assert.ok(fs.existsSync(path.join(tmp, 'state', 'run', 'scheduler.pid')));
     await s.shutdown(); assert.ok(!fs.existsSync(path.join(tmp, 'state', 'run', 'scheduler.pid')));
