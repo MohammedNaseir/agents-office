@@ -1,5 +1,14 @@
 # سجل الإصدارات
 
+## v1.2.0
+- **مثبّت ويندوز بأمر واحد:** `install.ps1` يُشغَّل في PowerShell (`irm ... | iex`) ويأخذ المستخدم من لا شيء إلى مكتب
+  يعمل: يفحص ويندوز، يثبّت Ubuntu عبر WSL، يتأكد أنه جاهز، يشغّل مثبّت لينكس داخله في النافذة نفسها، وينشئ
+  اختصارات سطح المكتب («Agents Office» و«Agents Office - Stop») وملفات `Start Office.cmd` و`Stop Office.cmd`
+  و`Office Doctor.cmd` و`Update Office.cmd` و`Open Ubuntu.cmd`. كل مرحلة تُعاد بأمان، ويقول عند كل توقف ماذا تفعل.
+  ثم يعرض تثبيت Claude Code داخل Ubuntu. كُتب واختُبر منطقه بمحاكاة (PowerShell 7 في Docker)؛ لم يُجرَّب بعد
+  على ويندوز حقيقي ولا على Windows PowerShell 5.1.
+- **الاختبارات:** `bash test/windows-installer-test.sh`.
+
 ## v1.1.1
 - **الدليل (ويندوز):** أين يُكتب كل أمر (PowerShell أم Ubuntu)، والفرق بين Claude Desktop وClaude Code، مأخوذة من أول تثبيت حقيقي.
 - **لغة الطرفية:** كل ما يُطبع في الطرفية (`office` و`office setup` و`install.sh` وكلمة السر) صار بالإنجليزية أو

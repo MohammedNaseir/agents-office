@@ -31,6 +31,12 @@ git clone https://github.com/MohammedNaseir/agents-office.git ~/office-kit-src
 bash ~/office-kit-src/install.sh
 ```
 
+على **ويندوز** اكتب هذا في PowerShell (يثبّت Ubuntu والمكتب ويضع اختصاراً على سطح المكتب؛ كُتب واختُبر منطقه بمحاكاة ولم يُجرَّب بعد على ويندوز حقيقي):
+
+```powershell
+irm https://raw.githubusercontent.com/MohammedNaseir/agents-office/stable/install.ps1 | iex
+```
+
 يسألك بضعة أسئلة بالعربية، ثم يشغّل المكتب ويطبع العنوان: `http://127.0.0.1:4800`.
 الدليل الكامل خطوة بخطوة: [docs/01-office.md](docs/01-office.md).
 
