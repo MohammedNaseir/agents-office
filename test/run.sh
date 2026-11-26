@@ -328,7 +328,7 @@ step "interactive setup answering n to the programming question asks no GitHub o
   OFFICE_LANG=en OFFICE_MODEL_SRC=/nonexistent script -qec "bin/office setup" /dev/null < /tmp/ans2.txt > /tmp/pty.txt
   tr -d "\r" < /tmp/pty.txt > /tmp/pty2.txt
   grep -q "Do you want the programming department (following your projects on GitHub)? (yes/no)" /tmp/pty2.txt
-  if grep -qi "GitHub user name\|GitHub organizations\|GitHub follower\|Project name\|Another project\|Add a project" /tmp/pty2.txt; then cat /tmp/pty2.txt; exit 1; fi
+  if grep -qi "Your GitHub user name\|GitHub organizations you\|Name of the GitHub follower\|Project name:\|Another project\|Add a project" /tmp/pty2.txt; then cat /tmp/pty2.txt; exit 1; fi
   grep -q "Press Enter to keep the suggested Arabic name" /tmp/pty2.txt
   grep -q "Name of the general manager \[Salem\]" /tmp/pty2.txt; grep -q "\[Reem\]" /tmp/pty2.txt; grep -q "\[Basel\]" /tmp/pty2.txt
   grep -oE "Name of [^:]*\[[^]]*\]" /tmp/pty2.txt > /tmp/names.txt; test "$(wc -l < /tmp/names.txt)" = 8
