@@ -300,10 +300,15 @@ async function doctor() {
     else if (p.signed_in === false) no(t('o.d.notSignedIn', { title }), login);
     else warn(t('o.d.unsure', { title }), login);
   }
-  const gh = bin('gh', 'OFFICE_GH_BIN');
-  if (!onPath(gh)) no(t('o.d.noGh'), t('o.d.ghHint'));
-  else if (!setup.ghSignedIn()) no(t('o.d.ghNotIn'), t('o.d.ghLogin'));
-  else { ok(t('o.d.ghIn')); if (setup.ghSetupGit()) ok(t('o.d.gitLinked')); }
+  let programming = true; // no config yet: setup will ask
+  if (hasConfig()) { try { programming = setup.hasProgramming(lib.loadConfig()); } catch { /* the config check below says why */ } }
+  if (!programming) say(t('o.d.noProgramming'));
+  else {
+    const gh = bin('gh', 'OFFICE_GH_BIN');
+    if (!onPath(gh)) no(t('o.d.noGh'), t('o.d.ghHint'));
+    else if (!setup.ghSignedIn()) no(t('o.d.ghNotIn'), t('o.d.ghLogin'));
+    else { ok(t('o.d.ghIn')); if (setup.ghSetupGit()) ok(t('o.d.gitLinked')); }
+  }
   let c = null;
   if (!hasConfig()) no(t('o.d.noConfig'), t('o.d.runSetup'));
   else {
@@ -606,9 +611,10 @@ async function main() {
       break;
     }
     case 'add':
-      if (!['project', 'team', 'brand'].includes(pos[0])) fail(t('o.add.usage'));
+      if (!['project', 'team', 'brand', 'programming'].includes(pos[0])) fail(t('o.add.usage'));
       {
         if (pos[0] === 'project') { const p = await setup.addProject({ answersFile: flags.answers }); say(t('o.add.project', { name: p.name, id: p.id })); }
+        else if (pos[0] === 'programming') { await setup.addProgramming({ answersFile: flags.answers }); say(t('o.add.programming')); }
         else if (pos[0] === 'team') { await setup.addTeam({ answersFile: flags.answers }); say(t('o.add.team')); }
         else { const b = await setup.addBrand({ answersFile: flags.answers }); say(t('o.add.brand', { name: b.name, id: b.id })); }
         if (await pageUp() || running()) { await bounce(); } else say(t('o.add.startHint'));
@@ -616,6 +622,7 @@ async function main() {
       break;
     case 'remove':
       if (pos[0] === 'team') { setup.removeTeam(); say(t('o.rm.team')); }
+      else if (pos[0] === 'programming') { setup.removeProgramming(); say(t('o.rm.programming')); }
       else {
         if (pos[0] !== 'project' || !pos[1]) fail(t('o.rm.usage'));
         setup.removeProject(pos[1]); say(t('o.rm.project', { id: pos[1] }));

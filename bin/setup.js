@@ -10,15 +10,18 @@ const { execFileSync } = require('child_process');
 const { P } = require('./lib');
 const engines = require('./engines');
 const { store } = require('./set-password');
-const { t, isYes } = require('./i18n');
+const { t, isYes, lang } = require('./i18n');
 
 // Generic names: none of them belongs to a real office. A second, third, fourth project follower take the next ones.
 const DEFAULT_NAMES = { manager: 'سالم', github: 'نادر', projects: ['ليث', 'يزيد', 'مازن', 'هاني'], monitor: 'المراقب' };
 // The marketing and design team (SPEC §11): ids fixed, names generic and asked at setup.
 const TEAM_PEOPLE = { marketing: 'ريم', writer: 'لينا', social: 'فارس', analyst: 'جنى', design: 'تالا', designer: 'مها', editor: 'باسل' };
 const TEAM_TITLES = { marketing: 'مدير التسويق', writer: 'كاتب المحتوى', social: 'مسؤول السوشال', analyst: 'محلل التسويق', design: 'مدير التصميم', designer: 'المصمم', editor: 'المونتير' };
+// How the Arabic default names are spelled in an English terminal (display only; the Arabic is stored).
+const LATIN_NAMES = { سالم: 'Salem', نادر: 'Nader', ليث: 'Laith', يزيد: 'Yazeed', مازن: 'Mazen', هاني: 'Hani', المراقب: 'Monitor', ريم: 'Reem', لينا: 'Lina', فارس: 'Fares', جنى: 'Jana', تالا: 'Tala', مها: 'Maha', باسل: 'Basel' };
 const TEAM_IDS = Object.keys(TEAM_PEOPLE);
 const TEAM_SHARE = 'content';
+const hasProgramming = (config) => (config?.agents || []).some((a) => a.id === 'github' || a.project);
 const hasTeam = (config) => (config?.agents || []).some((a) => a.share === TEAM_SHARE);
 const PLANS = {
   economy: { runs: 30, manager: { daily: ['08:00'] }, managerModel: 'sonnet', github: { every_hours: 3 }, githubModel: 'haiku', project: { daily: ['20:00'] }, projectModel: 'sonnet', marketing: { on_demand: true }, design: { on_demand: true }, headModel: 'sonnet', writerModel: 'sonnet', teamModel: 'haiku' },
@@ -44,11 +47,13 @@ function nextLine() {
   if (ended) return Promise.resolve('');
   return new Promise((r) => waiting.push(r));
 }
-async function ask(question, def = '') {
-  process.stdout.write(`${question}${def !== '' ? ` [${def}]` : ''}: `);
+async function ask(question, def = '', shown = def) {
+  process.stdout.write(`${question}${shown !== '' ? ` [${shown}]` : ''}: `);
   const a = (await nextLine()).trim();
   return a === '' ? String(def) : a;
 }
+// A person's name: Enter keeps the default as stored (Arabic); an English terminal shows its Latin spelling.
+const askName = (question, def) => ask(question, def, lang() === 'en' && LATIN_NAMES[def] ? LATIN_NAMES[def] : def);
 async function askYes(question, def = true) {
   const a = (await ask(`${question} (${def ? t('setup.yesno') : t('setup.noyes')})`, '')).toLowerCase();
   if (a === '') return def;
@@ -96,19 +101,43 @@ function ghSetupGit() {
   try { execFileSync(bin('gh', 'OFFICE_GH_BIN'), ['auth', 'setup-git'], { stdio: 'ignore', timeout: 20_000 }); return true; } catch { return false; }
 }
 
+// The programming questions (setup, and `office add programming`): first the GitHub user and
+// organizations, then the follower's name and the projects.
+async function askGithubAccount(A, cur) {
+  const detected = ghUser();
+  A.github = { user: await ask(t('setup.q.ghUser'), cur.github?.user || detected), orgs: splitList(await ask(t('setup.q.ghOrgs'), (cur.github?.orgs || []).join(','))), ci_ignore_workflows: cur.github?.ci_ignore_workflows || [] };
+}
+async function askFollowerAndProjects(A, cur, curAgent) {
+  A.names.github = await askName(t('setup.q.ghFollower'), curAgent('github') || DEFAULT_NAMES.github);
+  A.projects = [];
+  for (const p of cur.projects || []) {
+    if (await askYes(t('setup.q.keepProject', { name: p.name, id: p.id }), true)) A.projects.push({ ...p, person: curAgent(`project-${p.id}`) || DEFAULT_NAMES.projects[A.projects.length % 4] });
+  }
+  if (!A.projects.length || await askYes(t('setup.q.addProject'), false)) {
+    for (;;) {
+      const p = await askProject(A.projects, A.projects.length);
+      if (!p) break;
+      A.projects.push(p);
+      if (!(await askYes(t('setup.q.moreProject'), false))) break;
+    }
+    if (!A.projects.length) console.log(t('setup.noProject'));
+  }
+}
+
 // ---------- config building ----------
 function agentsFor(answers) {
   const plan = PLANS[answers.plan] || PLANS.economy;
   const names = answers.names || {};
-  const projects = answers.projects || [];
+  const programming = answers.programming !== false;
+  const projects = programming ? answers.projects || [] : [];
   const projectAgents = projects.map((p, i) => ({
     id: `project-${p.id}`, person: p.person || DEFAULT_NAMES.projects[i % DEFAULT_NAMES.projects.length], name: `مشروع ${p.name}`, room: 'dev',
     project: p.id, schedule: plan.project, default_model: plan.projectModel, lead: 'manager',
   }));
   const team = answers.team ? teamAgents(plan, answers.people || {}) : [];
   return [
-    { id: 'manager', person: names.manager || DEFAULT_NAMES.manager, name: 'المدير العام', room: 'desk', schedule: plan.manager, default_model: plan.managerModel, team: ['github', ...projectAgents.map((a) => a.id), ...team.filter((a) => a.id === 'marketing' || a.id === 'design').map((a) => a.id)] },
-    { id: 'github', person: names.github || DEFAULT_NAMES.github, name: 'متابع GitHub', room: 'dev', schedule: plan.github, default_model: plan.githubModel, lead: 'manager' },
+    { id: 'manager', person: names.manager || DEFAULT_NAMES.manager, name: 'المدير العام', room: 'desk', schedule: plan.manager, default_model: plan.managerModel, team: [...(programming ? ['github'] : []), ...projectAgents.map((a) => a.id), ...team.filter((a) => a.id === 'marketing' || a.id === 'design').map((a) => a.id)] },
+    ...(programming ? [{ id: 'github', person: names.github || DEFAULT_NAMES.github, name: 'متابع GitHub', room: 'dev', schedule: plan.github, default_model: plan.githubModel, lead: 'manager' }] : []),
     ...projectAgents,
     { id: 'monitor', person: names.monitor || DEFAULT_NAMES.monitor, name: 'الاستهلاك', room: 'desk', schedule: { every_hours: 1 }, no_model: true },
     ...team,
@@ -139,8 +168,8 @@ function buildConfig(answers) {
     ...(answers.daily_runs ? { daily_runs: answers.daily_runs } : {}),
     ...(answers.engine && answers.engine !== 'claude' ? { engine: answers.engine } : {}),
     ...(answers.engines ? { engines: answers.engines } : {}),
-    github: { user: answers.github?.user || '', orgs: answers.github?.orgs || [], ci_ignore_workflows: answers.github?.ci_ignore_workflows || [] },
-    projects: (answers.projects || []).map((p) => ({ id: p.id, name: p.name, repos: p.repos || [] })),
+    github: answers.programming === false ? {} : { user: answers.github?.user || '', orgs: answers.github?.orgs || [], ci_ignore_workflows: answers.github?.ci_ignore_workflows || [] },
+    projects: (answers.programming === false ? [] : answers.projects || []).map((p) => ({ id: p.id, name: p.name, repos: p.repos || [] })),
     features: answers.features || {},
     ...(answers.team || answers.brands?.length ? { brands: answers.brands || [] } : {}),
     agents: agentsFor(answers),
@@ -226,7 +255,7 @@ async function askProject(existing, index, defaults = {}) {
   const repos = splitList(await ask(t('setup.q.repos'), (defaults.repos || []).join(',')));
   const bad = repos.find((r) => !validRepo(r));
   if (bad) { console.log(t('setup.badRepo', { repo: bad })); return askProject(existing, index, { name, id, repos }); }
-  const person = await ask(t('setup.q.projectPerson'), defaults.person || DEFAULT_NAMES.projects[index % DEFAULT_NAMES.projects.length]);
+  const person = await askName(t('setup.q.projectPerson'), defaults.person || DEFAULT_NAMES.projects[index % DEFAULT_NAMES.projects.length]);
   return projectFromAnswers({ name, id, repos, person }, { projects: existing }, index);
 }
 
@@ -252,7 +281,7 @@ async function askBrand(existing, defaults = {}) {
 
 async function askPeople(curAgent) {
   const people = {};
-  for (const id of TEAM_IDS) people[id] = await ask(t('setup.q.person', { title: t(`setup.title.${id}`) }), curAgent(id) || TEAM_PEOPLE[id]);
+  for (const id of TEAM_IDS) people[id] = await askName(t('setup.q.person', { title: t(`setup.title.${id}`) }), curAgent(id) || TEAM_PEOPLE[id]);
   return people;
 }
 
@@ -306,8 +335,13 @@ async function setup(opts = {}) {
     if (file.engine !== undefined && !engines.valid(file.engine)) throw new Error(t('setup.err.engineField', { engine: file.engine }));
     A.daily_runs = file.daily_runs !== undefined ? file.daily_runs : current ? cur.daily_runs : PLANS[A.plan].runs;
     A.engines = cur.engines;
-    A.github = { user: file.github?.user ?? cur.github?.user ?? ghUser(), orgs: file.github?.orgs ?? cur.github?.orgs ?? [], ci_ignore_workflows: file.github?.ci_ignore_workflows ?? cur.github?.ci_ignore_workflows ?? [] };
-    A.names = { manager: file.manager || curAgent('manager') || DEFAULT_NAMES.manager, github: file.github_follower || curAgent('github') || DEFAULT_NAMES.github, monitor: curAgent('monitor') || DEFAULT_NAMES.monitor };
+    // Programming (GitHub and projects): the file says; else its GitHub user or projects mean yes; else a re-run keeps what the office has; a fresh setup has it.
+    A.programming = file.programming !== undefined ? Boolean(file.programming) : (file.github?.user || file.projects || file.project) ? true : current ? hasProgramming(cur) : true;
+    A.names = { manager: file.manager || curAgent('manager') || DEFAULT_NAMES.manager, monitor: curAgent('monitor') || DEFAULT_NAMES.monitor };
+    if (A.programming) {
+      A.github = { user: file.github?.user ?? cur.github?.user ?? ghUser(), orgs: file.github?.orgs ?? cur.github?.orgs ?? [], ci_ignore_workflows: file.github?.ci_ignore_workflows ?? cur.github?.ci_ignore_workflows ?? [] };
+      A.names.github = file.github_follower || curAgent('github') || DEFAULT_NAMES.github;
+    } else { A.github = {}; A.projects = []; }
     const wantTeam = file.team ?? hasTeam(cur);
     A.team = Boolean(wantTeam);
     if (A.team) {
@@ -317,8 +351,8 @@ async function setup(opts = {}) {
       if (!A.brands.length) throw new Error(t('setup.err.needBrand'));
       A.people = { ...Object.fromEntries(TEAM_IDS.map((id) => [id, curAgent(id) || TEAM_PEOPLE[id]])), ...(file.people || {}) };
     }
-    const given = file.projects || (file.project ? [file.project] : null);
-    if (given) { A.projects = []; given.forEach((p, i) => A.projects.push(projectFromAnswers(p, { projects: A.projects }, i))); } else A.projects = cur.projects ? cur.projects.map((p) => ({ ...p, person: curAgent(`project-${p.id}`) })) : [];
+    const given = A.programming ? file.projects || (file.project ? [file.project] : null) : null;
+    if (!A.programming) { /* no projects */ } else if (given) { A.projects = []; given.forEach((p, i) => A.projects.push(projectFromAnswers(p, { projects: A.projects }, i))); } else A.projects = cur.projects ? cur.projects.map((p) => ({ ...p, person: curAgent(`project-${p.id}`) })) : [];
   } else {
     console.log(t(current ? 'setup.welcomeAgain' : 'setup.welcome'));
     A.owner = await ask(t('setup.q.owner'), cur.owner?.name || '');
@@ -331,22 +365,13 @@ async function setup(opts = {}) {
     A.engine = await askEngine(cur.engine);
     A.daily_runs = current ? cur.daily_runs : PLANS[A.plan].runs;
     A.engines = cur.engines;
-    const detected = ghUser();
-    A.github = { user: await ask(t('setup.q.ghUser'), cur.github?.user || detected), orgs: splitList(await ask(t('setup.q.ghOrgs'), (cur.github?.orgs || []).join(','))), ci_ignore_workflows: cur.github?.ci_ignore_workflows || [] };
-    A.names = { manager: await ask(t('setup.q.manager'), curAgent('manager') || DEFAULT_NAMES.manager), github: await ask(t('setup.q.ghFollower'), curAgent('github') || DEFAULT_NAMES.github), monitor: curAgent('monitor') || DEFAULT_NAMES.monitor };
-    A.projects = [];
-    for (const p of cur.projects || []) {
-      if (await askYes(t('setup.q.keepProject', { name: p.name, id: p.id }), true)) A.projects.push({ ...p, person: curAgent(`project-${p.id}`) || DEFAULT_NAMES.projects[A.projects.length % 4] });
-    }
-    if (!A.projects.length || await askYes(t('setup.q.addProject'), false)) {
-      for (;;) {
-        const p = await askProject(A.projects, A.projects.length);
-        if (!p) break;
-        A.projects.push(p);
-        if (!(await askYes(t('setup.q.moreProject'), false))) break;
-      }
-      if (!A.projects.length) console.log(t('setup.noProject'));
-    }
+    A.programming = await askYes(t('setup.q.programming'), current ? hasProgramming(cur) : true);
+    A.github = {}; A.projects = [];
+    if (A.programming) await askGithubAccount(A, cur);
+    A.names = { manager: await askName(t('setup.q.manager'), curAgent('manager') || DEFAULT_NAMES.manager), monitor: curAgent('monitor') || DEFAULT_NAMES.monitor };
+    if (lang() === 'en') console.log(t('setup.nameHint'));
+    if (A.programming) await askFollowerAndProjects(A, cur, curAgent);
+    else console.log(t('setup.noProgramming'));
     A.team = await askYes(t('setup.q.team'), current ? hasTeam(cur) : true);
     if (A.team) {
       A.brands = [];
@@ -398,7 +423,7 @@ async function setup(opts = {}) {
       console.log(t('setup.pw.box', { password }));
     } else console.log(t('setup.pw.saved'));
   }
-  if (ghSetupGit()) console.log(t('setup.gitLinked'));
+  if (hasProgramming(config) && ghSetupGit()) console.log(t('setup.gitLinked'));
   closeInput();
   return config;
 }
@@ -407,6 +432,7 @@ async function setup(opts = {}) {
 async function addProject(opts = {}) {
   const config = read(P.config, null);
   if (!config) throw new Error(t('setup.err.noConfigSetup'));
+  if (!hasProgramming(config)) throw new Error(t('setup.err.noProgramming'));
   let project;
   if (opts.answersFile) {
     const f = read(path.resolve(opts.answersFile), null);
@@ -418,7 +444,7 @@ async function addProject(opts = {}) {
     if (!project) throw new Error(t('setup.err.noProjectName'));
   }
   if (config.agents.length >= 20) throw new Error(t('setup.err.maxAgents'));
-  const answers = { ...config, owner: config.owner.name, names: {}, team: hasTeam(config), projects: [...config.projects.map((p) => ({ ...p, person: config.agents.find((a) => a.id === `project-${p.id}`)?.person })), project] };
+  const answers = { ...config, programming: true, owner: config.owner.name, names: {}, team: hasTeam(config), projects: [...config.projects.map((p) => ({ ...p, person: config.agents.find((a) => a.id === `project-${p.id}`)?.person })), project] };
   const next = rebuildKeepingAgents(config, buildConfig(answers));
   saveConfig(next);
   writeInstructions(next, { only: [`project-${project.id}`, 'manager'], refresh: false });
@@ -426,8 +452,53 @@ async function addProject(opts = {}) {
   return project;
 }
 
+// ---------- `office add programming` / `remove programming` ----------
+async function addProgramming(opts = {}) {
+  const config = read(P.config, null);
+  if (!config) throw new Error(t('setup.err.noConfigSetup'));
+  if (hasProgramming(config)) throw new Error(t('setup.err.programmingExists'));
+  const A = { names: {}, github: {}, projects: [] };
+  const cur = {};
+  if (opts.answersFile) {
+    const f = read(path.resolve(opts.answersFile), null);
+    if (!f) throw new Error(t('setup.err.answersFile', { file: opts.answersFile }));
+    A.github = { user: f.github?.user ?? ghUser(), orgs: f.github?.orgs ?? [], ci_ignore_workflows: f.github?.ci_ignore_workflows ?? [] };
+    A.names.github = f.github_follower || DEFAULT_NAMES.github;
+    const given = f.projects || (f.project ? [f.project] : []);
+    given.forEach((p, i) => A.projects.push(projectFromAnswers(p, { projects: A.projects }, i)));
+  } else {
+    await askGithubAccount(A, cur);
+    await askFollowerAndProjects(A, cur, () => undefined);
+    closeInput();
+  }
+  const n = 1 + A.projects.length;
+  if (config.agents.length + n > 20) throw new Error(t('setup.err.maxAgents'));
+  const old = JSON.parse(JSON.stringify(config));
+  const next = rebuildKeepingAgents(config, buildConfig({ ...config, programming: true, owner: config.owner.name, names: A.names, github: A.github, projects: A.projects, team: hasTeam(config) }));
+  saveConfig(next);
+  writeInstructions(next, { only: ['github', ...A.projects.map((p) => `project-${p.id}`)], refresh: false });
+  refreshUnedited(old, next, ['manager']);
+  return next;
+}
+
+function removeProgramming() {
+  const config = read(P.config, null);
+  if (!config) throw new Error(t('setup.err.noConfig'));
+  if (!hasProgramming(config)) throw new Error(t('setup.err.noProgrammingHere'));
+  const old = JSON.parse(JSON.stringify(config));
+  const gone = config.agents.filter((a) => a.id === 'github' || a.project).map((a) => a.id);
+  config.agents = config.agents.filter((a) => !gone.includes(a.id));
+  config.projects = []; config.github = {};
+  const mgr = config.agents.find((a) => a.id === 'manager');
+  if (mgr) mgr.team = (mgr.team || []).filter((x) => !gone.includes(x));
+  saveConfig(config);
+  refreshUnedited(old, config, ['manager']);
+  // Their folders, reports and mirrors stay: only the agents leave the office.
+  return config;
+}
+
 // ---------- `office add team` / `remove team` / `add brand` ----------
-const configAnswers = (config) => ({ ...config, owner: config.owner.name, names: {}, projects: config.projects.map((p) => ({ ...p, person: config.agents.find((a) => a.id === `project-${p.id}`)?.person })) });
+const configAnswers = (config) => ({ ...config, programming: hasProgramming(config), owner: config.owner.name, names: {}, projects: config.projects.map((p) => ({ ...p, person: config.agents.find((a) => a.id === `project-${p.id}`)?.person })) });
 async function loadAnswers(opts) {
   if (!opts.answersFile) return null;
   const f = read(path.resolve(opts.answersFile), null);
@@ -543,4 +614,4 @@ function setPlan(name) {
   return t(`setup.plan.${name}`);
 }
 
-module.exports = { ensureTeamFiles, setup, addProject, removeProject, addTeam, removeTeam, addBrand, setPlan, setEngine, engineStates, stateWord, engineLabel, ghSetupGit, ghSignedIn, ghUser, slugOf, DEFAULT_NAMES, PLANS, writeInstructions, buildConfig, read, ask, askYes, askSecret, closeInput, validId };
+module.exports = { ensureTeamFiles, setup, addProject, addProgramming, removeProgramming, hasProgramming, removeProject, addTeam, removeTeam, addBrand, setPlan, setEngine, engineStates, stateWord, engineLabel, ghSetupGit, ghSignedIn, ghUser, slugOf, DEFAULT_NAMES, PLANS, writeInstructions, buildConfig, read, ask, askYes, askSecret, closeInput, validId };

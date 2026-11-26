@@ -190,13 +190,16 @@ const rows = {
   'o.pw.short': ['قصيرة: 12 حرفاً على الأقل.', 'Too short: 12 characters at least.'],
   'o.pw.mismatch': ['غير متطابقتين.', 'They do not match.'],
   'o.pw.saved': ['انحفظت كلمة السر (تسري فوراً).', 'The password is saved (it applies at once).'],
-  'o.add.usage': ['الاستعمال: office add project | team | brand', 'Usage: office add project | team | brand'],
+  'o.add.usage': ['الاستعمال: office add project | programming | team | brand', 'Usage: office add project | programming | team | brand'],
+  'o.add.programming': ['أُضيف قسم البرمجة (متابع GitHub ومشاريعك إن أضفتها).', 'The programming department was added (the GitHub follower and your projects, if you added any).'],
+  'o.rm.programming': ['أُزيل قسم البرمجة (متابع GitHub وكل المشاريع؛ مجلداتهم وتقاريرهم ونسخهم باقية).', 'The programming department was removed (the GitHub follower and every project; their folders, reports and mirrors stay).'],
+  'o.d.noProgramming': ['قسم البرمجة غير مُعدّ (لا GitHub ولا مشاريع): لا حاجة لـ gh.', 'The programming department is not set up (no GitHub, no projects): gh is not needed.'],
   'o.add.project': ['أُضيف المشروع «{name}» (project-{id}).', 'Project "{name}" added (project-{id}).'],
   'o.add.team': ['أُضيف قسم التسويق والتصميم (سبعة موظفين، مجلدهم المشترك workspace/_teams/content).', 'The marketing and design team was added (seven agents, shared folder workspace/_teams/content).'],
   'o.add.brand': ['أُضيف البراند «{name}» (مجلده workspace/_teams/content/{id}؛ أكمل brand.md بنفسك).', 'Brand "{name}" added (its folder is workspace/_teams/content/{id}; complete brand.md yourself).'],
   'o.add.startHint': ['شغّل office start لتراه.', 'Run office start to see it.'],
   'o.rm.team': ['أُزيل قسم التسويق والتصميم (المجلد المشترك وتقاريرهم باقية).', 'The marketing and design team was removed (the shared folder and their reports stay).'],
-  'o.rm.usage': ['الاستعمال: office remove project <معرّف> | office remove team', 'Usage: office remove project <id> | office remove team'],
+  'o.rm.usage': ['الاستعمال: office remove project <معرّف> | office remove programming | office remove team', 'Usage: office remove project <id> | office remove programming | office remove team'],
   'o.rm.project': ['أُزيل المشروع {id} (مجلداته وتقاريره باقية).', 'Project {id} was removed (its folders and reports stay).'],
   'o.plan.now': ['الخطة الآن: {label}', 'The plan is now: {label}'],
   'o.unknown': ['أمر غير معروف: {cmd}\n', 'Unknown command: {cmd}\n'],
@@ -210,6 +213,8 @@ const rows = {
   office password                     كلمة سر الصفحة
   office add project [--answers ملف]  يضيف مشروعاً وموظفاً له
   office remove project <معرّف>
+  office add programming [--answers ملف]  يضيف قسم البرمجة (متابع GitHub ومشاريعك)
+  office remove programming          يزيل قسم البرمجة (مجلداته باقية)
   office add team [--answers ملف]     يضيف قسم التسويق والتصميم (سبعة موظفين يعملون بالنص فقط)
   office add brand [--answers ملف]    يضيف براند آخر للقسم
   office remove team                  يزيل موظفي القسم (مجلدهم المشترك باقٍ)
@@ -234,6 +239,8 @@ const rows = {
   office password                     the page password
   office add project [--answers file] adds a project and an agent for it
   office remove project <id>
+  office add programming [--answers file]  adds the programming department (GitHub follower and your projects)
+  office remove programming           removes the programming department (its folders stay)
   office add team [--answers file]    adds the marketing and design team (seven text-only agents)
   office add brand [--answers file]   adds another brand to the team
   office remove team                  removes the team's agents (their shared folder stays)
@@ -297,6 +304,12 @@ const rows = {
   'setup.plans.head': ['الخطط:\n  economy — {economy}\n  standard — {standard}', 'The plans:\n  economy - {economy}\n  standard - {standard}'],
   'setup.q.plan': ['الخطة', 'Plan'],
   'setup.badPlan': ['اكتب economy أو standard.', 'Type economy or standard.'],
+  'setup.q.programming': ['هل تريد قسم البرمجة (متابعة مشاريعك على GitHub)؟', 'Do you want the programming department (following your projects on GitHub)?'],
+  'setup.noProgramming': ['بدون قسم البرمجة: يمكنك إضافته لاحقاً بـ office add programming.', 'No programming department: you can add it later with office add programming.'],
+  'setup.nameHint': ['(اضغط Enter لإبقاء الاسم المقترح، أو اكتب أي اسم.)', '(Press Enter to keep the suggested Arabic name; the page shows names in Arabic. You can type any name.)'],
+  'setup.err.noProgramming': ['المكتب بلا قسم برمجة: شغّل office add programming أولاً.', 'This office has no programming department: run office add programming first.'],
+  'setup.err.noProgrammingHere': ['لا قسم برمجة في المكتب ليُزال', 'The office has no programming department to remove'],
+  'setup.err.programmingExists': ['قسم البرمجة موجود في المكتب', 'The office already has the programming department'],
   'setup.q.ghUser': ['اسم مستخدمك على GitHub', 'Your GitHub user name'],
   'setup.q.ghOrgs': ['منظمات GitHub التي تتابعها (افصل بفاصلة، أو اتركها فارغة)', 'GitHub organizations you follow (separated by commas, or leave empty)'],
   'setup.q.manager': ['اسم المدير العام', 'Name of the general manager'],
