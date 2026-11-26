@@ -289,10 +289,12 @@ http.createServer(async (req, res) => {
         const reads = typeof lib.READS === 'function' ? lib.READS() : lib.READS;
         const readsOk = body.reads !== undefined && Object.prototype.hasOwnProperty.call(reads || {}, body.reads);
         if (body.model !== undefined && !lib.MODELS.some((m) => m.id === body.model)) return send(res, 400, { error: 'موديل غير معروف' });
+        if (body.engine !== undefined && body.engine !== '' && !lib.engines.NAMES.includes(body.engine)) return send(res, 400, { error: 'محرّك غير معروف' });
         if (body.enabled !== undefined && agent.locked) return send(res, 400, { error: agent.locked });
         lib.saveSettings((s) => {
           const own = s.agents[agent.id] ||= {};
           if (body.model !== undefined) own.model = body.model;
+          if (body.engine !== undefined) { if (body.engine) own.engine = body.engine; else delete own.engine; }
           if (body.enabled !== undefined) own.enabled = Boolean(body.enabled);
           if (body.note !== undefined) own.note = String(body.note).slice(0, 1000);
           // The owner sets a permission himself here; the security agent's way (a request he answers) stays too.
@@ -300,6 +302,7 @@ http.createServer(async (req, res) => {
           if (body.web !== undefined && agent.id !== 'monitor') own.web = Boolean(body.web);
         });
         if (body.model !== undefined && body.model !== agent.model) lib.logChange('owner', agent.id, `الموديل: من ${lib.MODELS.find((m) => m.id === agent.model)?.label} إلى ${lib.MODELS.find((m) => m.id === body.model).label}`);
+        if (body.engine !== undefined && (body.engine || '') !== agent.engine_choice) lib.logChange('owner', agent.id, body.engine ? `المحرّك: ${lib.engines.LABELS[body.engine]}` : 'المحرّك: عاد إلى افتراضي المكتب');
         if (readsOk) lib.logChange('owner', agent.id, `صلاحية القراءة: ${body.reads}`);
         if (body.web !== undefined) lib.logChange('owner', agent.id, body.web ? 'صلاحية: بحث على الإنترنت' : 'صلاحية: إيقاف بحث الإنترنت');
         if (body.enabled !== undefined && Boolean(body.enabled) !== agent.enabled) lib.logChange('owner', agent.id, body.enabled ? 'تفعيل' : 'إيقاف');
@@ -315,10 +318,16 @@ http.createServer(async (req, res) => {
         const decided = lib.decide(String(body.key), body.answer, body.note);
         if (!decided) return send(res, 404, { error: 'not found' });
       } else {
-        const usd = body.usd === null || body.usd === '' ? null : Number(body.usd);
-        if (usd !== null && !(usd > 0 && usd < 10_000)) return send(res, 400, { error: 'رقم غير صالح' });
-        lib.saveSettings((s) => { s.daily_budget_usd = usd; });
-        lib.logChange('owner', '', usd ? `الحد اليومي: $${usd}` : 'إلغاء الحد اليومي');
+        // The dollar cap (usd) and the cap on the number of model runs a day (runs): either one, or both.
+        const has = (k) => Object.prototype.hasOwnProperty.call(body, k);
+        const usd = !has('usd') || body.usd === null || body.usd === '' ? null : Number(body.usd);
+        const runs = !has('runs') || body.runs === null || body.runs === '' ? null : Number(body.runs);
+        if (!has('usd') && !has('runs')) return send(res, 400, { error: 'رقم غير صالح' });
+        if (has('usd') && usd !== null && !(usd > 0 && usd < 10_000)) return send(res, 400, { error: 'رقم غير صالح' });
+        if (has('runs') && runs !== null && !(Number.isInteger(runs) && runs > 0 && runs <= 100_000)) return send(res, 400, { error: 'رقم غير صالح' });
+        lib.saveSettings((s) => { if (has('usd')) s.daily_budget_usd = usd; if (has('runs')) s.daily_runs = runs; });
+        if (has('usd')) lib.logChange('owner', '', usd ? `الحد اليومي: $${usd}` : 'إلغاء الحد اليومي');
+        if (has('runs')) lib.logChange('owner', '', runs ? `حد التشغيلات اليومي: ${runs}` : 'إلغاء حد التشغيلات اليومي');
       }
       return send(res, 200, lib.buildStatus());
     }

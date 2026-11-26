@@ -641,7 +641,7 @@ function log(id, message) {
 }
 
 module.exports = {
-  P, loadConfig, agentConfig, loadEnv, readJson, writeJson, localParts, withStateLock,
+  P, engines, loadConfig, agentConfig, loadEnv, readJson, writeJson, localParts, withStateLock,
   readAgentState, updateAgentState, mergeAlerts, activeAlerts, buildStatus, log,
   lockHeld, usageToday, MODELS, loadSettings, saveSettings, mergeDecisions, answerDecision, allDecisions,
   NOTE_KINDS, addNote, finishNotes, changeNotes, allNotes, replyToOrders,

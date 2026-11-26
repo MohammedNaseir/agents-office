@@ -7,7 +7,8 @@
 //  - every 2 s: request files in state/requests/ (<id> = run now, <id>.orders = answer orders);
 //  - one run per agent at a time, at most MAX_PARALLEL runs at once; a pid lock file per run.
 // The daily budget is a real cap on SCHEDULED runs: once today's spending reaches it, agents that
-// call Claude skip their slots until tomorrow. The monitor (no model, no cost) keeps running and
+// call a model skip their slots until tomorrow. So is daily_runs, the cap on the number of model
+// runs a day (for accounts with no dollar price, such as a subscription), counted the same way. The monitor (no model, no cost) keeps running and
 // says so on the page, and what the owner asks for himself (run now, an order) still runs.
 const fs = require('fs');
 const path = require('path');
@@ -140,6 +141,8 @@ function createScheduler(opts = {}) {
     let changed = false;
     const budget = Number(config.daily_budget_usd) || 0;
     const over = budget > 0 && spentToday(tz) >= budget;
+    const cap = Number(config.daily_runs) || 0;
+    const overRuns = cap > 0 && lib.usageToday(tz, now()).runs >= cap;
     for (const agent of config.agents) {
       if (!agent.enabled || agent.on_demand) continue;
       const slot = latestSlot(agent.schedule, tz, now());
@@ -163,6 +166,11 @@ function createScheduler(opts = {}) {
       }
       if (over && !agent.no_model) {
         say(`[scheduler] ${agent.id}: slot ${slot.key} skipped, the daily budget ($${budget}) is used up`);
+        memory[agent.id] = slot.key; changed = true;
+        continue;
+      }
+      if (overRuns && !agent.no_model) {
+        say(`[scheduler] ${agent.id}: slot ${slot.key} skipped, the daily runs cap (${cap}) is reached`);
         memory[agent.id] = slot.key; changed = true;
         continue;
       }
