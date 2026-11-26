@@ -505,14 +505,36 @@ function backup() {
 }
 
 // ---------- update / uninstall ----------
-async function update() {
+// The releases of the kit, newest first, and which one this office is on.
+function versions() {
+  if (!fs.existsSync(path.join(ROOT, '.git'))) fail('هذا المجلد ليس نسخة git.');
+  const git = (...a) => spawnSync('git', a, { cwd: ROOT, encoding: 'utf8' });
+  git('fetch', '--tags', '--quiet');
+  const here = git('describe', '--tags', '--exact-match').stdout.trim();
+  const tags = git('tag', '--sort=-v:refname').stdout.split('\n').filter(Boolean);
+  if (!tags.length) return say('لا توجد إصدارات منشورة بعد.');
+  say('الإصدارات (الأحدث أولاً):');
+  for (const t of tags) say(`${t === here ? '*' : ' '} ${t}`);
+  say(`\nأنت على: ${here || `نسخة بين الإصدارات (${fs.readFileSync(P.version, 'utf8').trim()})`}`);
+  say('للانتقال إلى إصدار بعينه:  office update <الإصدار>     وللأحدث:  office update');
+}
+
+async function update(wanted) {
   if (!fs.existsSync(path.join(ROOT, '.git'))) fail('هذا المجلد ليس نسخة git: لا أستطيع التحديث.');
   const git = (...a) => spawnSync('git', a, { cwd: ROOT, encoding: 'utf8' });
   const dirty = git('status', '--porcelain', '--untracked-files=no').stdout.trim();
   if (dirty) fail(`في المجلد تعديلات محلية على ملفات الأداة، لن أحدّث فوقها:\n${dirty}`);
   const before = git('rev-parse', 'HEAD').stdout.trim();
   let pull;
-  if (git('symbolic-ref', '-q', 'HEAD').status !== 0) {
+  if (wanted) {
+    // A named release, newer or older. Config and data are never touched; an older release simply
+    // ignores settings it does not know.
+    const f = git('fetch', '--tags', '--quiet');
+    if (f.status !== 0) fail(`فشل جلب الإصدارات: ${f.stderr.trim()}`);
+    const tag = git('tag').stdout.split('\n').filter(Boolean).find((t) => t === wanted || t === `v${wanted}`);
+    if (!tag) fail(`لا يوجد إصدار باسم ${wanted}. الإصدارات المتاحة:  office versions`);
+    pull = git('-c', 'advice.detachedHead=false', 'checkout', '--quiet', tag);
+  } else if (git('symbolic-ref', '-q', 'HEAD').status !== 0) {
     // Installed at a release tag (detached HEAD): move to the newest tag.
     const f = git('fetch', '--tags', '--quiet');
     if (f.status !== 0) fail(`فشل جلب الإصدارات: ${f.stderr.trim()}`);
@@ -522,8 +544,8 @@ async function update() {
   } else pull = git('pull', '--ff-only');
   if (pull.status !== 0) fail(`فشل التحديث: ${(pull.stderr || pull.stdout).trim()}`);
   const after = git('rev-parse', 'HEAD').stdout.trim();
-  if (before === after) return say('أنت على آخر إصدار.');
-  say(`تم التحديث إلى الإصدار ${fs.readFileSync(P.version, 'utf8').trim()}.`);
+  if (before === after) return say(wanted ? 'أنت على هذا الإصدار أصلاً.' : 'أنت على آخر إصدار.');
+  say(`${wanted ? 'تم الانتقال' : 'تم التحديث'} إلى الإصدار ${fs.readFileSync(P.version, 'utf8').trim()}.`);
   if (running() || autostartKind() || await pageUp()) { say('أعيد التشغيل...'); await bounce(); }
 }
 
@@ -555,7 +577,8 @@ const HELP = `office — مكتب الوكلاء
   office domain <نطاق> [--dry-run]    HTTPS عبر Caddy (سيرفر Linux)
   office autostart on|off [--dry-run] التشغيل مع الجهاز
   office backup                       نسخة محلية (بلا أسرار)
-  office update                       يحدّث الأداة (git pull) ويعيد التشغيل
+  office update [الإصدار]            يحدّث إلى أحدث إصدار، أو ينتقل إلى إصدار بعينه (office versions يعرضها)
+  office versions                     الإصدارات المنشورة والإصدار الحالي
   office uninstall                    يوقف ويزيل التشغيل التلقائي ويترك المجلد
   office version | help
 `;
@@ -613,7 +636,8 @@ async function main() {
     case 'domain': await domain(pos[0], flags); break;
     case 'autostart': await autostart(pos[0], flags); break;
     case 'backup': backup(); break;
-    case 'update': await update(); break;
+    case 'update': await update(pos[0]); break;
+    case 'versions': versions(); break;
     case 'uninstall': await uninstall(); break;
     case 'version': case '--version': case '-v': say(fs.readFileSync(P.version, 'utf8').trim()); break;
     case undefined: case 'help': case '--help': case '-h': say(HELP); break;

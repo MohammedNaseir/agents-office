@@ -54,6 +54,7 @@ bash ~/office-kit-src/install.sh
 - [إضافة مشروع](docs/howto-add-project.md)
 - [قسم التسويق والتصميم](docs/howto-marketing-team.md)
 - [تشغيل الوكلاء على Claude أو ChatGPT أو Gemini](docs/howto-engines.md)
+- [الإصدارات: التحديث والتنقل بينها](docs/howto-versions.md) · [سجل الإصدارات](CHANGELOG.md)
 - [نطاق وHTTPS](docs/howto-domain-https.md)
 - [حل المشاكل](docs/troubleshooting.md)
 - [الأمان](docs/security.md)
