@@ -20,6 +20,7 @@ function run({ agent, prompt, schema, cwd, tools, model, timeoutMs }) {
     if (model) args.push('-m', model);
     if (cwd) args.push('-C', cwd);
     args.push('-');
+    const started = Date.now();
     const res = spawnSync(BIN(), args, { cwd, input: prompt, env: childEnv(), encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
     const minutes = Math.round(timeoutMs / 60_000);
     if (res.error?.code === 'ENOENT') throw new Error('Codex غير مثبّت على هذا الجهاز (الأمر codex غير موجود). ثبّته وسجّل الدخول (codex login)، ثم افحص بالأمر: office doctor');
@@ -39,7 +40,7 @@ function run({ agent, prompt, schema, cwd, tools, model, timeoutMs }) {
     const cached = u?.cached_input_tokens || 0;
     const usage = {
       input: Math.max(0, (u?.input_tokens || 0) - cached), output: u?.output_tokens || 0, cache_read: cached, cache_write: u?.cache_write_input_tokens || 0,
-      cost_usd: null, model: model || 'default', turns: null, seconds: 0,
+      cost_usd: null, model: model || 'default', turns: null, seconds: Math.round((Date.now() - started) / 1000),
     };
     let output;
     try {

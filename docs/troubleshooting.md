@@ -97,3 +97,15 @@
 2. `office uninstall` (يوقف ويزيل الأمر `office`، ويترك المجلد).
 3. احذف مجلد المكتب بيدك (`~/office`) إن أردت محو كل شيء.
 4. أعد `install.sh`. أو للإبقاء على التقارير: أعد `office setup` فقط، فيعرض قيمك الحالية.
+
+## على ويندوز: لا أجد Ubuntu في قائمة ابدأ
+
+**السبب:** الأمر `wsl --install` ثبّت WSL نفسه ولم ينزّل Ubuntu. تأكد في PowerShell: `wsl -l -v` (إن قال
+«no installed distributions» فهذا هو).
+**الحل:** `wsl --install -d Ubuntu` في PowerShell كمسؤول، أو ثبّت «Ubuntu» من Microsoft Store، ثم افتحه
+بكتابة `wsl`.
+
+## على ويندوز: كتبت أمر التثبيت فظهر خطأ عن bash أو curl
+
+**السبب:** الأمر كُتب في PowerShell أو CMD. هو أمر لينكس.
+**الحل:** افتح Ubuntu (اكتب `wsl` في PowerShell) واكتب الأمر هناك.
