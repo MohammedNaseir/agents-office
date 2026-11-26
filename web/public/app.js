@@ -38,7 +38,7 @@ const figureOf = () => 'xbot';
 // and every room opens onto one of them through a door with its name over it:
 //   back left   management (small) and the meeting room
 //   back right  the design room (an empty hall until the design team exists) and the lounge
-//   front left  programming (large): GitHub and one shared table per project
+//   front left  programming (large; an empty hall until the programming department exists): GitHub and one shared table per project
 //   front right the marketing room (an empty hall until the marketing team exists)
 // `empty` rooms are floor and walls only: no sign, no furniture. An `optional` room is furnished,
 // signed and given its view button by furnishRoom() when its first agent appears.
@@ -48,7 +48,7 @@ const ROOMS = {
   meeting: { name: 'غرفة الاجتماعات', x0: -13, x1: -HALL, z0: Z0, z1: -HALL, door: [-8, -6.2], carpet: 0xc9c2b4 },
   design: { empty: true, optional: true, name: 'التصميم', x0: HALL, x1: 15, z0: Z0, z1: -HALL, door: [7, 8.8], carpet: 0x4a4560 },
   lounge: { name: 'الاستراحة', x0: 15, x1: X1, z0: Z0, z1: -HALL, door: [17.6, 19.4], carpet: 0xd9cfbb },
-  dev: { name: 'البرمجة', x0: X0, x1: -HALL, z0: HALL, z1: Z1, door: [-12.6, -10.8], carpet: 0x41564f },
+  dev: { empty: true, optional: true, name: 'البرمجة', x0: X0, x1: -HALL, z0: HALL, z1: Z1, door: [-12.6, -10.8], carpet: 0x41564f },
   marketing: { empty: true, optional: true, name: 'التسويق', x0: HALL, x1: X1, z0: HALL, z1: Z1, door: [10.6, 12.4], carpet: 0x7a5560 },
 };
 // Desks by agent id: [x, z, size] (management desks are smaller). Filled by seatAgents(): the manager
@@ -455,22 +455,10 @@ function buildOffice() {
   coffee.position.set(18.5, 0.42, -5.6); coffee.castShadow = true; scene.add(coffee); box(0.12, 0.42, 0.12, M.dark, 18.5, 0.21, -5.6); block(17.9, 19.1, -6.2, -5);
   plant(21.3, -13.1, 1.2); plant(15.7, -2.1, 0.9); plant(21.3, -2.1, 1.1);
 
-  // Programming (large): the project tables and their walls are built when their agents appear
-  // (seatAgents); GitHub's desk, a whiteboard corner and the servers take the rest.
-  rug(-8.4, -3.6, 6.6, 9.8, 0x4a4560);
-  box(3.4, 1.5, 0.08, M.deskTop, -12.5, 1.45, HALL + 0.4); box(3.6, 1.7, 0.05, M.dark, -12.5, 1.45, HALL + 0.36); block(-14.4, -10.6, HALL, HALL + 0.5); // whiteboard on the corridor wall
-  for (const [dx, c] of [[-1.1, 0xcf3f7c], [-0.2, 0x2563d8], [0.7, 0x178a5c]]) box(0.7, 0.04, 0.02, mat(c), -12.5 + dx, 1.6 + dx * 0.15, HALL + 0.45);
-  for (let i = 0; i < 2; i++) { // server racks
-    box(0.8, 2, 0.9, M.dark, -2.1, 1, 11.2 + i * 1.1); block(-2.6, -1.6, 10.7 + i * 1.1, 11.7 + i * 1.1);
-    for (let r = 0; r < 6; r++) box(0.02, 0.05, 0.6, mat(0x101827, { emissive: [0x3ecf8e, 0x4c9aff][(r + i) % 2], emissiveIntensity: 1.2 }), -2.51, 0.4 + r * 0.28, 11.2 + i * 1.1).castShadow = false;
-  }
-  sofa(-6.8, 10.6, 2.6, 0); sofa(-6.8, 13, 2.6, Math.PI); box(1.6, 0.08, 0.8, M.table, -6.8, 0.42, 11.8); block(-7.6, -6, 11.4, 12.2);
-  plant(-9.6, 2.1, 1); plant(-2, 2.2, 0.9); plant(-10, 13.1, 1.2); plant(-2, 13.3, 1);
-
   plant(0, Z0 + 0.6, 1.2); // where the cross corridor meets the back wall
 }
 
-// The optional rooms, furnished and signed once, when their first agent appears (the marketing and
+// The optional rooms, furnished and signed once, when their first agent appears (programming, and the marketing and
 // design team of §11). Until then they stay the plain empty halls: no sign, no props, no view button.
 // The head's and the other desks are built with their owners (buildCharacter).
 function furnishRoom(id) {
@@ -492,6 +480,18 @@ function furnishRoom(id) {
     box(3, 0.08, 1.2, M.table, 9.4, 0.46, 5.2); block(7.9, 10.9, 4.6, 5.8); sofa(9.4, 3.7, 2.6, 0); sofa(9.4, 6.7, 2.6, Math.PI);
     sofa(18.6, 4.4, 2.2, Math.PI); // a lounge corner where the source has a second head's desk
     plant(21.2, 2.2, 1.1); plant(21.2, 13.1, 1.2); plant(2, 13.1, 1.1); plant(13.6, 2.2, 0.9);
+  } else if (id === 'dev') {
+    // GitHub's desk is built with its owner; a whiteboard corner and the servers take the rest. The
+    // project tables and their walls are built when their agents appear (seatAgents).
+  rug(-8.4, -3.6, 6.6, 9.8, 0x4a4560);
+  box(3.4, 1.5, 0.08, M.deskTop, -12.5, 1.45, HALL + 0.4); box(3.6, 1.7, 0.05, M.dark, -12.5, 1.45, HALL + 0.36); block(-14.4, -10.6, HALL, HALL + 0.5); // whiteboard on the corridor wall
+  for (const [dx, c] of [[-1.1, 0xcf3f7c], [-0.2, 0x2563d8], [0.7, 0x178a5c]]) box(0.7, 0.04, 0.02, mat(c), -12.5 + dx, 1.6 + dx * 0.15, HALL + 0.45);
+  for (let i = 0; i < 2; i++) { // server racks
+    box(0.8, 2, 0.9, M.dark, -2.1, 1, 11.2 + i * 1.1); block(-2.6, -1.6, 10.7 + i * 1.1, 11.7 + i * 1.1);
+    for (let r = 0; r < 6; r++) box(0.02, 0.05, 0.6, mat(0x101827, { emissive: [0x3ecf8e, 0x4c9aff][(r + i) % 2], emissiveIntensity: 1.2 }), -2.51, 0.4 + r * 0.28, 11.2 + i * 1.1).castShadow = false;
+  }
+  sofa(-6.8, 10.6, 2.6, 0); sofa(-6.8, 13, 2.6, Math.PI); box(1.6, 0.08, 0.8, M.table, -6.8, 0.42, 11.8); block(-7.6, -6, 11.4, 12.2);
+  plant(-9.6, 2.1, 1); plant(-2, 2.2, 0.9); plant(-10, 13.1, 1.2); plant(-2, 13.3, 1);
   } else {
     // A wall of screens with the team's board under it, a sketching table with swatches, a camera on a tripod, a ring light.
     rug(2.6, 13.6, -11.4, -6.6, 0x39344d);
@@ -1049,7 +1049,7 @@ function renderOrg() {
   box.replaceChildren(
     el('div', { className: 'org-top' }, el('div', { className: 'org-owner' }, el('b', { textContent: status.owner_name }), el('small', { textContent: 'صاحب المكتب' })),
       manager ? orgCard(manager, true) : ''),
-    el('div', { className: 'org-depts' }, ...DEPARTMENTS.filter(([name, belongs]) => status.agents.some(belongs) || ['البرمجة', 'الإدارة'].includes(name)).map(([name, belongs]) => {
+    el('div', { className: 'org-depts' }, ...DEPARTMENTS.filter(([name, belongs]) => status.agents.some(belongs) || ['الإدارة'].includes(name)).map(([name, belongs]) => {
       // The head of the department (it has a team and no boss inside it) leads the list.
       const all = status.agents.filter(belongs), isHead = (a) => a.team.length && !all.some((b) => b.id === a.lead);
       const people = [...all.filter(isHead), ...all.filter((a) => !isHead(a) && a.team.length), ...all.filter((a) => !a.team.length)];
