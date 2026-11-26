@@ -22,7 +22,7 @@
 ## ما تحتاجه قبل أن تبدأ
 
 1. **اشتراك Claude** (أو ChatGPT أو Gemini: انظر [howto-engines.md](howto-engines.md)) وبرنامج **Claude Code** مثبّت عليه ومسجّل الدخول (شغّل `claude` مرة واحدة وسجّل).
-2. **حساب GitHub** وأداة **`gh`** مسجّلة الدخول (`gh auth login`).
+2. **حساب GitHub** وأداة **`gh`** مسجّلة الدخول (`gh auth login`)، وهما لقسم البرمجة وحده: من يجيب «لا» عن سؤال قسم البرمجة لا يحتاج أياً منهما.
    بدونها يعمل المكتب، لكن متابع GitHub لا يرى شيئاً، وموظف المشروع لا يستطيع قراءة المستودعات الخاصة.
    يمكنك إضافتها لاحقاً دون إعادة التثبيت: ثبّتها وشغّل `office doctor`.
 4. **اتصال بالإنترنت وقت الإعداد:** يُنزَّل فيه نموذج الشخصيات للصفحة ثلاثية الأبعاد مرة واحدة.
@@ -210,9 +210,10 @@ office doctor
 | `المنطقة الزمنية [UTC]:` | `Time zone [UTC]:` | الافتراضي هو ما اكتشفه الجهاز. اكتب مثل `Asia/Riyadh`. المواعيد تحسب بها. |
 | `الخطة [economy]:` | `Plan [economy]:` | `economy` (الأرخص، الافتراضي) أو `standard`. انظر «التكلفة». |
 | `على أي حساب تريد تشغيل الوكلاء؟ [claude]:` | `Which account should the agents run on? [claude]:` (before it, one line per engine: `codex - installed and signed in`) | يسبقه سطر لكل محرّك بحالته على جهازك (مثل `codex — مثبّت ومسجّل`). اكتب `claude` أو `codex` أو `gemini`. الافتراضي `claude` إن وُجد، وإلا أول محرّك مثبّت ومسجّل. التفاصيل في [howto-engines.md](howto-engines.md). |
+| `هل تريد قسم البرمجة (متابعة مشاريعك على GitHub)؟ (نعم/لا):` | `Do you want the programming department (following your projects on GitHub)? (yes/no):` | Enter = نعم. `لا` للمكتب بلا برمجة ولا GitHub: لا متابع ولا مشاريع ولا أسئلتها، ولا حاجة لـ `gh` (يمكنك `office add programming` لاحقاً). |
 | `اسم مستخدمك على GitHub [...]:` | `Your GitHub user name [...]:` | يُكتشف من `gh` إن كنت مسجلاً. اتركه فارغاً إن لم يكن لك حساب. |
 | `منظمات GitHub التي تتابعها (افصل بفاصلة، أو اتركها فارغة):` | `GitHub organizations you follow (separated by commas, or leave empty):` | منظمات تريد متابعتها، أو Enter. |
-| `اسم المدير العام [سالم]:` | `Name of the general manager [سالم]:` | اسم الشخص الذي يظهر في المكتب. |
+| `اسم المدير العام [سالم]:` | `Name of the general manager [Salem]:` (in an English terminal the default name is shown in Latin letters under every name question; pressing Enter still stores the Arabic one, and a line under this question says so) | اسم الشخص الذي يظهر في المكتب. |
 | `اسم متابع GitHub [نادر]:` | `Name of the GitHub follower [نادر]:` | كذلك. |
 | `اسم المشروع:` | `Project name:` | مثل «متجر». فارغاً = لا مشروع الآن، وتضيفه لاحقاً بـ `office add project`. |
 | `مستودعات المشروع على GitHub (owner/repo، افصل بفاصلة؛ يمكن تركها فارغة):` | `The project repositories on GitHub (owner/repo, separated by commas; may be left empty):` | مثل `yourname/shop`. |
@@ -365,6 +366,7 @@ office plan economy
 | `office lang [ar\|en\|auto]` | لغة الطرفية: يعرضها، أو يحفظ اختيارك في `.env` |
 | `office backup` | نسخة محلية من الإعداد والتقارير والحالة، بلا كلمة السر ولا `.env` |
 | `office add project` / `office remove project <معرّف>` | انظر [howto-add-project.md](howto-add-project.md) |
+| `office add programming` / `office remove programming` | يضيف قسم البرمجة (متابع GitHub ومشروعاً أول إن شئت؛ `--answers ملف` مدعوم) أو يزيله (متابع GitHub وكل موظفي المشاريع؛ مجلداتهم وتقاريرهم ونسخ المستودعات باقية) |
 | `office uninstall` | يوقف المكتب ويزيل التشغيل التلقائي والأمر `office`، ويترك المجلد |
 
 مثال على `office logs` ثم `office password`:

@@ -75,6 +75,13 @@ order_to() {
 # last_engine <agent>: "<engine> <priced>" of the agent's last usage row.
 last_engine() { A="$1" node -e 'const r=require("fs").readFileSync(process.env.HOME+"/office/state/usage.jsonl","utf8").split("\n").filter(Boolean).map(JSON.parse).filter(x=>x.agent===process.env.A).pop();console.log(r?r.engine+" "+r.priced:"none")'; }
 SH
+cat > "$WORK/answers-noprog.json" <<'JSON'
+{"owner":"صاحب التجربة","timezone":"Asia/Riyadh","plan":"economy","port":4811,"programming":false,"team":true,"password":"correct horse battery staple",
+ "brand":{"name":"علامة","id":"acme","about":"متجر قهوة للشباب","platforms":["instagram"]}}
+JSON
+cat > "$WORK/prog.json" <<'JSON'
+{"github":{"user":"octo-test","orgs":[]},"projects":[{"name":"متجر","id":"shop","repos":["octo-test/demo"]}]}
+JSON
 cat > "$WORK/brand2.json" <<'JSON'
 {"brand":{"name":"Second Brand","about":"another","platforms":["x"]}}
 JSON
@@ -90,6 +97,8 @@ docker cp "$WORK/add.json" "$NAME:/home/tester/add.json"
 docker cp "$WORK/answers-noteam.json" "$NAME:/home/tester/answers-noteam.json"
 docker cp "$WORK/answers-codex.json" "$NAME:/home/tester/answers-codex.json"
 docker cp "$WORK/helpers.sh" "$NAME:/home/tester/helpers.sh"
+docker cp "$WORK/answers-noprog.json" "$NAME:/home/tester/answers-noprog.json"
+docker cp "$WORK/prog.json" "$NAME:/home/tester/prog.json"
 docker cp "$WORK/brand2.json" "$NAME:/home/tester/brand2.json"
 docker cp "$KIT/test/fake-claude" "$NAME:/home/tester/fakebin/claude"
 docker cp "$KIT/test/fake-gh" "$NAME:/home/tester/fakebin/gh"
@@ -267,7 +276,7 @@ step "unattended setup with OFFICE_LANG=en and ar writes the same config" '
 step "interactive office setup in English through a pseudo-terminal, answers y/n" '
   set -e; . ~/helpers.sh
   cd ~/office-en
-  printf "\n\n\n\n\n\n\n\ny\nn\ny\ny\nn\n\n\n\n\n\n\n\nn\n" > /tmp/ans.txt
+  printf "\n\n\n\n\n\n\n\n\ny\nn\ny\ny\nn\n\n\n\n\n\n\n\nn\n" > /tmp/ans.txt
   OFFICE_LANG=en OFFICE_MODEL_SRC=/nonexistent script -qec "bin/office setup" /dev/null < /tmp/ans.txt > /tmp/pty.txt
   tr -d "\r" < /tmp/pty.txt > /tmp/pty2.txt
   grep -q "^Language: English" /tmp/pty2.txt
@@ -279,6 +288,53 @@ step "interactive office setup in English through a pseudo-terminal, answers y/n
 step "yes/no accepts y, yes and نعم in both languages" '
   cd ~/kit-repo && for a in y yes نعم ن; do for l in en ar; do r=$(printf "%s\n" "$a" | OFFICE_LANG=$l node -e "const s=require(\"./bin/setup\");s.askYes(\"q\",false).then(v=>{console.log(v);process.exit(0)})" | tail -n 1 | awk "{print \$NF}"); [ "$r" = true ] || { echo "$a/$l: $r"; exit 1; }; done; done
   for a in n no لا; do r=$(printf "%s\n" "$a" | OFFICE_LANG=en node -e "const s=require(\"./bin/setup\");s.askYes(\"q\",true).then(v=>{console.log(v);process.exit(0)})" | tail -n 1 | awk "{print \$NF}"); [ "$r" = false ] || { echo "$a: $r"; exit 1; }; done'
+step "an office with no programming: nine agents, no github, doctor needs no gh, the manager reports" '
+  set -e; . ~/helpers.sh
+  git clone -q ~/kit-repo ~/office-np && cd ~/office-np && node -e "require(\"./bin/setup\").setup({answersFile:\"/home/tester/answers-noprog.json\"}).then(()=>process.exit(0))" >/dev/null
+  node -e "const c=require(\"/home/tester/office-np/config/office.json\"); const ids=c.agents.map(a=>a.id).sort().join(\",\"); require(\"assert\").strictEqual(ids,\"analyst,design,designer,editor,manager,marketing,monitor,social,writer\"); require(\"assert\").deepStrictEqual(c.github,{}); require(\"assert\").deepStrictEqual(c.projects,[]); require(\"assert\").deepStrictEqual(c.agents.find(a=>a.id===\"manager\").team,[\"marketing\",\"design\"])"
+  ! grep -q "{{" agents/*/instructions.md; ! test -e agents/github
+  node -e "const s=require(\"./bin/lib\").buildStatus(); process.exit(s.agents.length===9&&!s.agents.some(a=>a.id===\"github\"||a.project)?0:1)"
+  OFFICE_LANG=en ./bin/office status | grep -v "github" >/dev/null; ! OFFICE_LANG=en ./bin/office status | grep -q "github"
+  mkdir -p ~/fakebin-nogh && ln -sf ~/fakebin/claude ~/fakebin-nogh/claude
+  PATH=/home/tester/fakebin-nogh:$(echo "$PATH" | sed "s#/home/tester/fakebin:##")
+  if command -v gh >/dev/null; then echo "a gh is on PATH"; exit 1; fi
+  OFFICE_LANG=en ./bin/office doctor > /tmp/dnp; rc=$?; cat /tmp/dnp
+  [ $rc = 0 ]; grep -q "The programming department is not set up" /tmp/dnp; ! grep -q "gh" /tmp/dnp | grep -q "✗" || true
+  if grep -q "^✗" /tmp/dnp; then exit 1; fi
+  ./bin/office run manager >/dev/null; ls reports/*/manager-*.md >/dev/null'
+step "office add project on an office without programming says to add programming first, in both languages" '
+  cd ~/office-np
+  if OFFICE_LANG=en ./bin/office add project --answers /home/tester/add.json >/tmp/o1 2>&1; then exit 1; fi
+  grep -q "run office add programming first" /tmp/o1
+  if OFFICE_LANG=ar ./bin/office add project --answers /home/tester/add.json >/tmp/o2 2>&1; then exit 1; fi
+  grep -q "office add programming" /tmp/o2
+  if OFFICE_LANG=en ./bin/office remove programming >/dev/null 2>&1; then exit 1; fi'
+step "office add programming adds github and a project; office remove programming takes them away and keeps their folders" '
+  set -e; cd ~/office-np
+  OFFICE_LANG=en ./bin/office add programming --answers /home/tester/prog.json
+  node -e "const c=require(\"/home/tester/office-np/config/office.json\"); const ids=c.agents.map(a=>a.id); require(\"assert\").strictEqual(c.agents.length,11); require(\"assert\").ok(ids.includes(\"github\")&&ids.includes(\"project-shop\")); require(\"assert\").deepStrictEqual(c.agents.find(a=>a.id===\"manager\").team,[\"github\",\"project-shop\",\"marketing\",\"design\"]); require(\"assert\").strictEqual(c.github.user,\"octo-test\"); require(\"assert\").strictEqual(c.projects.length,1)"
+  test -s agents/github/instructions.md; test -s agents/project-shop/instructions.md; grep -q "project-shop\|متجر" agents/manager/instructions.md
+  if OFFICE_LANG=en ./bin/office add programming --answers /home/tester/prog.json >/dev/null 2>&1; then exit 1; fi
+  OFFICE_LANG=en ./bin/office remove programming
+  node -e "const c=require(\"/home/tester/office-np/config/office.json\"); require(\"assert\").strictEqual(c.agents.length,9); require(\"assert\").deepStrictEqual(c.github,{}); require(\"assert\").deepStrictEqual(c.projects,[]); require(\"assert\").deepStrictEqual(c.agents.find(a=>a.id===\"manager\").team,[\"marketing\",\"design\"])"
+  test -d agents/github; test -d agents/project-shop
+  node -e "require(\"/home/tester/office-np/bin/setup\").setup({answersFile:\"/home/tester/answers-noprog.json\"}).then(()=>process.exit(0))" >/dev/null
+  node -e "const c=require(\"/home/tester/office-np/config/office.json\"); process.exit(c.agents.length===9?0:1)"'
+step "interactive setup answering n to the programming question asks no GitHub or project question; names show in Latin, stored in Arabic" '
+  set -e; . ~/helpers.sh
+  git clone -q ~/kit-repo ~/office-pty && cd ~/office-pty
+  mkdir -p state; node -e "require(\"./bin/set-password\").store(\"correct horse battery staple\",false)"
+  printf "Test Owner\n\n\n\nn\n\n\nAcme\nA coffee shop\n\n\n\n\n\n\n\n\n\nn\n" > /tmp/ans2.txt
+  OFFICE_LANG=en OFFICE_MODEL_SRC=/nonexistent script -qec "bin/office setup" /dev/null < /tmp/ans2.txt > /tmp/pty.txt
+  tr -d "\r" < /tmp/pty.txt > /tmp/pty2.txt
+  grep -q "Do you want the programming department (following your projects on GitHub)? (yes/no)" /tmp/pty2.txt
+  if grep -qi "GitHub user name\|GitHub organizations\|GitHub follower\|Project name\|Another project\|Add a project" /tmp/pty2.txt; then cat /tmp/pty2.txt; exit 1; fi
+  grep -q "Press Enter to keep the suggested Arabic name" /tmp/pty2.txt
+  grep -q "Name of the general manager \[Salem\]" /tmp/pty2.txt; grep -q "\[Reem\]" /tmp/pty2.txt; grep -q "\[Basel\]" /tmp/pty2.txt
+  grep -oE "Name of [^:]*\[[^]]*\]" /tmp/pty2.txt > /tmp/names.txt; test "$(wc -l < /tmp/names.txt)" = 8
+  if arabic < /tmp/names.txt; then cat /tmp/names.txt; exit 1; fi
+  node -e "const c=require(\"/home/tester/office-pty/config/office.json\"); const p=id=>c.agents.find(a=>a.id===id).person; require(\"assert\").deepStrictEqual([p(\"manager\"),p(\"marketing\"),p(\"editor\"),c.agents.length,c.projects.length],[\"سالم\",\"ريم\",\"باسل\",9,0])"
+  cd ~; rm -rf ~/office-pty'
 step "office stop" 'office stop && sleep 1 && ! curl -sf -o /dev/null http://127.0.0.1:4800/login.html && ! test -e ~/office/state/run/serve.pid'
 
 echo
